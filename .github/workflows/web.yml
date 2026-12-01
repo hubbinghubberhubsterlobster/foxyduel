@@ -35,6 +35,12 @@ jobs:
         run: node tools/build-data.mjs app/src/main/assets/www site/data
       - name: Abdeckung anzeigen
         run: head -c 6000 site/data/coverage.txt >> $GITHUB_STEP_SUMMARY
+      - name: Kartendaten als Artefakt (für Parser-Tests)
+        uses: actions/upload-artifact@v4
+        with:
+          name: carddata
+          path: site/data
+          retention-days: 7
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v3
         with:
