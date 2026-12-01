@@ -25,3 +25,15 @@ const cov = ctx.CARDS.coverage(); let t = 0, a = 0; const miss = [];
 for(const k in cov){ t += cov[k].total; a += cov[k].auto; for(const d of cov[k].missing) miss.push(d.full + ' :: ' + d.manual.join(' | ')); }
 fs.writeFileSync(path.join(OUT, 'coverage.txt'), `Automatisiert: ${a}/${t} (${Math.round(a / t * 100)}%)\n\n` + miss.join('\n'));
 console.log(`✓ ${cards.length} Karten, automatisiert ${a}/${t}`);
+// Häufigste nicht erkannte Teilsätze (für die Weiterentwicklung des Parsers)
+const freq = new Map();
+for(const d of ctx.CARDS.list){
+  const all = d.abil.flatMap(x => (x.steps || []).filter(s => s.op === 'manual').map(s => s.text))
+    .concat(d.action ? d.action.steps.filter(s => s.op === 'manual').map(s => s.text) : [])
+    .concat(d.abil.filter(x => !x.ok && x.kind === 'static').map(x => 'STATIC: ' + ctx.ABIL.clean(x.text)))
+    .concat(d.abil.filter(x => x.kind === 'triggered' && !x.on).map(x => 'TRIGGER: ' + ctx.ABIL.clean(x.text).slice(0, 70)))
+    .concat(d.abil.filter(x => x.kind === 'activated' && !x.cost.ok).map(x => 'COST: ' + ctx.ABIL.clean(x.text).slice(0, 60)));
+  for(const m of all){ const k = m.replace(/\d+/g, 'N').replace(/named [a-z' .-]+/g, 'named X'); freq.set(k, (freq.get(k) || 0) + 1); }
+}
+const top = [...freq.entries()].sort((x, y) => y[1] - x[1]).slice(0, 400).map(([k, n]) => n + '\t' + k).join('\n');
+fs.writeFileSync(path.join(OUT, 'manual-top.txt'), top);

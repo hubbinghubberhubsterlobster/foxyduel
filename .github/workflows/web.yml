@@ -34,7 +34,9 @@ jobs:
       - name: Kartendaten laden
         run: node tools/build-data.mjs app/src/main/assets/www site/data
       - name: Abdeckung anzeigen
-        run: head -c 6000 site/data/coverage.txt >> $GITHUB_STEP_SUMMARY
+        run: |
+          head -1 site/data/coverage.txt >> $GITHUB_STEP_SUMMARY
+          echo "::group::Nicht erkannte Muster"; cat site/data/manual-top.txt; echo "::endgroup::"
       - name: Kartendaten als Artefakt (für Parser-Tests)
         uses: actions/upload-artifact@v4
         with:
