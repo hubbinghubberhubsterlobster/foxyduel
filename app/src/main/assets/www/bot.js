@@ -57,6 +57,14 @@ function evalSteps(g, steps, p, src){
       case 'grant': v += own.length || sel.mode === 'self' ? 0.4 : 0; break;
       case 'restrict': v += opp.length ? 0.8 : 0; break;
       case 'manual': v += 0; break;
+      case 'chooseOne': v += Math.max(...st.options.map(o => evalSteps(g, o.steps, p, src))); break;
+      case 'nextCostRed': v += 0.8; break;
+      case 'playFree': v += 2.5; break;
+      case 'moveDamage': v += 1; break;
+      case 'oppChoose': v += g.players[1 - p].play.some(c => g.isType(c, 'character')) ? 2 : 0; break;
+      case 'toDeckBottom': v += opp.length ? Math.max(...opp.map(c => value(g, c))) * 0.8 : 0; break;
+      case 'mill': v -= 0.2 * st.n; break;
+      case 'inkFromHand': v += 1; break;
     }
   }
   return v;
@@ -177,10 +185,12 @@ class Bot {
       case 'cards': {
         const items = req.cards.map((u, i) => ({u, d: g.defs.get(req.ids[i])}));
         items.sort((a, b) => defValue(b.d) - defValue(a.d));
+        if(req.min === 0 && req.intent === 'discard' && /Tintenfass/.test(req.prompt || '')) return [items[items.length - 1].u];
         if(req.intent === 'discard') items.reverse();
         return items.slice(0, Math.max(req.min, Math.min(1, req.max))).map(x => x.u);
       }
       case 'manual': return true;
+      case 'option': { const sc = req.steps.map(st => evalSteps(g, st, this.ownerOf(g, req), null)); return sc.indexOf(Math.max(...sc)); }
     }
     return null;
   }

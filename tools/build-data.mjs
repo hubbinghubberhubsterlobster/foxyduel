@@ -39,5 +39,5 @@ const top = [...freq.entries()].sort((x, y) => y[1] - x[1]).slice(0, 400).map(([
 fs.writeFileSync(path.join(OUT, 'manual-top.txt'), top);
 // Beispiele für leere Fähigkeitstexte
 const ex = [];
-for(const c of cards){ for(const a of c.ab){ if(a.type !== 'keyword' && !(a.effect || '').trim() && ex.length < 8) ex.push(c.name + ' | ' + JSON.stringify(a) + ' | TXT: ' + c.txt.slice(0, 200).replace(/\n/g, ' / ')); } }
+for(const d of ctx.CARDS.list){ for(const [i, x] of d.abil.entries()){ if(x.kind === 'static' && !x.ok && !ctx.ABIL.clean(x.text) && ex.length < 6) ex.push(d.full + ' | ' + JSON.stringify(cards.find(c => c.id === d.id).ab[i] || null)); } }
 console.log('LEER-BEISPIELE:\n' + ex.join('\n'));

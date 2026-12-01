@@ -28,4 +28,9 @@ export const cards = [
  C({name:'Dagger', type:'Item', color:'Ruby', cost:1, abilities:[ac(['⟳','Banish this item'], 'Deal 1 damage to chosen character.')]}),
  C({name:'Tower', version:'Old Ruin', type:'Location', color:'Ruby', cost:3, willpower:6, lore:1, moveCost:1, abilities:[]}),
  C({name:'Mystery', type:'Action', color:'Amber', cost:2, effects:['Move 1 damage counter from chosen character to chosen opposing character.']}),
+  C({name:'Choice', type:'Action', color:'Ruby', cost:3, effects:['Choose one:\n• Banish chosen item.\n• Deal 2 damage to chosen character.']}),
+  C({name:'Mouse', version:'Underdog', type:'Character', color:'Amber', cost:2, strength:1, willpower:3, lore:1, abilities:[st('If this is your first turn and you\'re not the first player, you pay 1 ⬡ less to play this character.'), tr('When you play this character, you pay 1 ⬡ less for the next character you play this turn.')]}),
+  C({name:'Crow', version:'Herald', type:'Character', color:'Ruby', cost:4, strength:2, willpower:3, lore:1, abilities:[tr('When you play this character, each opponent chooses and banishes one of their characters.')]}),
+  C({name:'Summon', type:'Action', color:'Amber', cost:3, effects:['You may play a character with cost 3 or less for free.']}),
+  C({name:'Cat', version:'Pirate', type:'Character', color:'Ruby', cost:3, strength:3, willpower:3, lore:1, abilities:[{type:'triggered', fullText:'PUNY PIRATE! During your turn, whenever this character banishes another character in a challenge, you may deal 2 damage to chosen opposing character.'}]}),
 ];

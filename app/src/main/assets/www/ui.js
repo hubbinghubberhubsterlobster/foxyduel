@@ -540,6 +540,11 @@ function showChoice(){
     $('#no').onclick = () => { closeOverlay(); UI.choice = null; ch.res(false); };
     return;
   }
+  if(r.kind === 'option'){
+    openOverlay(`<div class="sheet center"><h3>${esc(r.prompt)}</h3><div class="acts">${r.options.map((o, i) => `<button class="btn" data-o="${i}">${esc(o)}</button>`).join('')}</div></div>`, true);
+    for(const b of document.querySelectorAll('#overlay [data-o]')) b.onclick = () => { closeOverlay(); UI.choice = null; ch.res(+b.dataset.o); };
+    return;
+  }
   if(r.kind === 'mulligan'){
     const sel = new Set();
     const draw = () => {

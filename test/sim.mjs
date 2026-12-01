@@ -14,7 +14,7 @@ for(let i=0;i<N;i++){
   const g = new RULES.Game({defs: CARDS.defs, decks:[deck(), deck()], seed: 1000+i, ctrl:[new BOT.Bot(), new BOT.Bot()], hooks:{}});
   try { const w = await g.start(); wins[w]++; turns += g.turn; reasons[g.overReason]=(reasons[g.overReason]||0)+1;
     // Invarianten
-    for(const P of g.players){ const n = P.deck.length+P.hand.length+P.inkwell.length+P.discard.length+P.play.reduce((a,c)=>a+1+c.under.length,0); if(n!==66) { console.log('Kartenzahl falsch', n); errs++; break; } }
+    for(const P of g.players){ const n = P.deck.length+P.hand.length+P.inkwell.length+P.discard.length+P.play.reduce((a,c)=>a+1+c.under.length,0); if(n!==ids.length*3) { console.log('Kartenzahl falsch', n); errs++; break; } }
   } catch(e){ errs++; if(errs<4) console.log('FEHLER', e.stack.split('\n').slice(0,4).join('\n')); }
 }
 console.log({wins, avgTurns: (turns/N).toFixed(1), errs, reasons});
