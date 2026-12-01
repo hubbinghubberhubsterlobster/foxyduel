@@ -226,6 +226,8 @@ function parseClause(t){
   if((m = s.match(/^put a card from your hand into your inkwell(?: facedown)?( and exerted)?/))) return ret({op: 'inkFromHand', exerted: !!m[1]});
   if((m = s.match(/^(?:chosen opponent|each opponent) reveals their hand/))) return ret({op: 'revealHand'});
   if(/^you may have up to \d+ copies|^you may have any number of cards named/.test(s)) return ret({op: 'noop'});
+  if(/^this damage can't be reduced by resist/.test(s)) return ret({op: 'noop', counters: true});
+  if(/^(?:you may )?banish the challenging character/.test(s)) return ret({op: 'banish', sel: {mode: 'ref'}});
   if((m = s.match(/^banish (?:her|him|it|them|this character)$/))) return ret({op: 'banish', sel: {mode: 'self'}});
   // Subjekt zuerst: "chosen character gets +2 {s} this turn", "they can't quest during their next turn"
   const p = parseSel(s);
@@ -253,6 +255,23 @@ function parseClause(t){
 // Teilt einen Effekt-Text in Schritte. Gibt {steps, ok} zurück.
 function parseEffect(text){
   let t = clean(text).replace(/\.$/, '');
+  let pm;
+  if((pm = t.match(/^(you may )?reveal the top card of your deck\. if it's an? ([a-z' ]*?)(character|action|item|location|song)? ?card,? (?:you may )?put it into your hand\. otherwise, put it on the (top|bottom) of your deck(.*)$/))){
+    const rest = pm[5] ? parseEffect(pm[5].replace(/^\.\s*/, '')) : {steps: [], ok: true};
+    return {steps: [{op: 'revealTop', type: pm[3] || null, subtype: pm[2].trim() || null, other: pm[4], may: !!pm[1]}].concat(rest.steps), ok: rest.ok};
+  }
+  if((pm = t.match(/^look at the top card of your deck\. put it on either the top or the bottom of your deck(.*)$/))){
+    const rest = pm[1] ? parseEffect(pm[1].replace(/^\.\s*/, '')) : {steps: [], ok: true};
+    return {steps: [{op: 'scry', n: 1}].concat(rest.steps), ok: rest.ok};
+  }
+  if((pm = t.match(/^look at the top (\w+) cards of your deck\. put one on the top of your deck and the other on the bottom(.*)$/))){
+    const rest = pm[2] ? parseEffect(pm[2].replace(/^\.\s*/, '')) : {steps: [], ok: true};
+    return {steps: [{op: 'scry', n: num(pm[1])}].concat(rest.steps), ok: rest.ok};
+  }
+  if((pm = t.match(/^(?:you may )?pay (\d+) \{i\} to (.+)$/))){
+    const rest = parseEffect(pm[2]);
+    return {steps: [{op: 'payInk', n: +pm[1], may: true}].concat(rest.steps.map(x => Object.assign(x, {ifPrev: true}))), ok: rest.ok};
+  }
   // "choose one: • A • B"
   const co = t.match(/^(?:(.*?)\.?\s*)?choose one:?\s*•\s*(.+)$/);
   if(co){
@@ -278,6 +297,7 @@ function parseEffect(text){
     for(const part of parts){
       // "you may draw a card and gain 1 lore" → may vererben
       const st = parseClause(part);
+      if(st && st.op === 'noop' && st.counters){ const prev = steps[steps.length - 1]; if(prev && prev.op === 'damage') prev.counters = true; continue; }
       if(st){ if(cond) st.cond = cond; steps.push(st); }
       else { ok = false; steps.push({op: 'manual', text: part}); }
     }
@@ -296,6 +316,8 @@ const TRIGGERS = [
   [/^whenever this character challenges (?:another character|a character|a damaged character)?,? ?/, ['challenges']],
   [/^whenever you ready this character,? /, ['readied']],
   [/^whenever one of your (?:other )?characters challenges (?:another character)?,? ?/, ['ownChallenges']],
+  [/^whenever you play this or another ([a-z' ]+?) character,? /, ['play', 'ownPlayChar']],
+  [/^whenever this character deals damage to another character in a challenge,? /, ['dealsChallengeDamage']],
   [/^whenever you play another ([a-z' ]+?) character,? /, ['ownPlayChar']],
   [/^whenever you play a ([a-z' ]+?) character,? /, ['ownPlayChar']],
   [/^whenever a card is put into your inkwell,? /, ['ownInk']],
@@ -332,6 +354,8 @@ function parseStatic(text){
   let t = clean(text).replace(/\.$/, ''), m, cond = null;
   // Bedingung vorne oder hinten
   if(/^you may have up to \d+ copies|^you may have any number of cards named/.test(t)) return {cond: null, noop: true};
+  if(/^a character with cost \d+ or more can \{e\} to sing this song for free/.test(t)) return {cond: null, noop: true};
+  if(/^(?:this song|this action) can be sung by/.test(t)) return {cond: null, noop: true};
   if((m = t.match(/^(during your turn|during an opponent's turn|while [^,]+|if [^,]+), (.+)$/))){ cond = parseCond(m[1]); if(!cond) return null; t = m[2]; }
   if((m = t.match(/^(.+?),? (during your turn|while .+)$/))){ const c = parseCond(m[2]); if(c){ cond = c; t = m[1]; } }
   const out = {cond};

@@ -506,6 +506,7 @@ class Game {
     if(!this.has(att, 'noDamage')) att.damage += toA;
     await this.emit({t: 'clash', p, uid: att.uid, id: att.id, target: tgt.uid, targetId: tgt.id, dealt: toT, taken: toA});
     if(toT) await this.fire('damaged', {p: tgt.owner, inst: tgt, only: tgt});
+    if(toT && this.zoneOf(att) === 'play') await this.fireFor(att, 'dealsChallengeDamage', {p, inst: att, other: tgt});
     if(toA) await this.fire('damaged', {p, inst: att, only: att});
     const dies = c => this.zoneOf(c) === 'play' && !this.isType(c, 'item') && c.damage > 0 && c.damage >= this.wp(c);
     const tDies = dies(tgt), aDies = dies(att);
@@ -667,6 +668,24 @@ class Game {
         return true;
       }
       case 'noop': return true;
+      case 'payInk': { if(this.readyInk(p) < st.n) return false; await this.payInk(p, st.n); return true; }
+      case 'revealTop': {
+        const c = P.deck[0]; if(!c) return false;
+        const d = this.def(c);
+        const hit = (!st.type || (st.type === 'song' ? d.sub.includes('song') : d.type.toLowerCase() === st.type)) && (!st.subtype || d.sub.includes(st.subtype));
+        await this.emit({t: 'reveal', p, uid: c.uid, id: c.id, to: hit ? 'Hand' : (st.other === 'top' ? 'oben aufs Deck' : 'unter das Deck'), from: 'Deck'});
+        P.deck.shift();
+        if(hit) P.hand.push(c); else if(st.other === 'top') P.deck.unshift(c); else P.deck.push(c);
+        return hit;
+      }
+      case 'scry': {
+        const top = P.deck.splice(0, st.n); if(!top.length) return false;
+        const pick = await this.ask(p, {kind: 'cards', prompt: st.n === 1 ? 'Oben lassen? (auswählen = oben, sonst unter das Deck)' : 'Welche Karte kommt oben aufs Deck? (Rest unter das Deck)', cards: top.map(c => c.uid), ids: top.map(c => c.id), min: st.n === 1 ? 0 : 1, max: 1});
+        const keep = top.filter(c => (pick || []).includes(c.uid)), rest = top.filter(c => !keep.includes(c));
+        P.deck.unshift(...keep); P.deck.push(...rest);
+        await this.emit({t: 'look', p, n: top.length, ids: top.map(c => c.id)});
+        return true;
+      }
       case 'chooseOne': {
         const pick = await this.ask(p, {kind: 'option', prompt: 'Wähle eine Option', options: st.options.map(o => o.label), steps: st.options.map(o => o.steps), src: ctx.src && ctx.src.uid});
         const o = st.options[pick || 0];
