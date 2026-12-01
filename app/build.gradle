@@ -1,0 +1,39 @@
+plugins {
+    id 'com.android.application'
+}
+
+android {
+    namespace 'de.foxyduel.app'
+    compileSdk 34
+
+    defaultConfig {
+        applicationId 'de.foxyduel.app'
+        minSdk 26
+        targetSdk 34
+        // Jeder GitHub-Build bekommt eine höhere Versionsnummer → Updates installieren sich über die alte App
+        versionCode((System.getenv('GITHUB_RUN_NUMBER') ?: '1') as int)
+        versionName "1.${System.getenv('GITHUB_RUN_NUMBER') ?: '0'}"
+    }
+
+    signingConfigs {
+        release {
+            // Fester Schlüssel im Repo, damit jede neue APK als Update installiert werden kann
+            storeFile file('foxyduel.keystore')
+            storePassword 'foxyduel'
+            keyAlias 'foxyduel'
+            keyPassword 'foxyduel'
+        }
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled false
+            signingConfig signingConfigs.release
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+}

@@ -1,0 +1,43 @@
+name: Web-Version (GitHub Pages)
+
+on:
+  push:
+    branches: [main]
+  schedule:
+    - cron: '17 4 * * *'   # täglich neue Kartendaten
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: true
+
+jobs:
+  deploy:
+    runs-on: ubuntu-24.04
+    environment:
+      name: github-pages
+      url: ${{ steps.dep.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '22'
+      - name: Seite zusammenstellen
+        run: |
+          mkdir -p site
+          cp -r app/src/main/assets/www/* site/
+      - name: Kartendaten laden
+        run: node tools/build-data.mjs app/src/main/assets/www site/data
+      - name: Abdeckung anzeigen
+        run: head -c 6000 site/data/coverage.txt >> $GITHUB_STEP_SUMMARY
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+      - id: dep
+        uses: actions/deploy-pages@v4

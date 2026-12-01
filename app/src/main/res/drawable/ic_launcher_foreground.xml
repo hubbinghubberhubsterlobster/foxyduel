@@ -1,0 +1,14 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp" android:height="108dp"
+    android:viewportWidth="108" android:viewportHeight="108">
+    <!-- Gekreuzte Klingen -->
+    <path android:strokeColor="#E3B65C" android:strokeWidth="3.2" android:strokeLineCap="round" android:pathData="M30,84 L48,66 M78,84 L60,66" />
+    <!-- Fuchskopf -->
+    <path android:fillColor="#FF7A1A" android:pathData="M34,26 L46,41 L62,41 L74,26 L76,49 C76,63 66,74 54,78 C42,74 32,63 32,49 Z" />
+    <path android:fillColor="#8A3B12" android:pathData="M37,32 L45,41 L38,43 Z" />
+    <path android:fillColor="#8A3B12" android:pathData="M71,32 L63,41 L70,43 Z" />
+    <path android:fillColor="#FFF4E6" android:pathData="M39,55 C46,58 50,62 54,71 C58,62 62,58 69,55 C66,66 61,73 54,77 C47,73 42,66 39,55 Z" />
+    <path android:fillColor="#1B1530" android:pathData="M43.5,52 a2.6,2.6 0 1,0 5.2,0 a2.6,2.6 0 1,0 -5.2,0 Z" />
+    <path android:fillColor="#1B1530" android:pathData="M59.3,52 a2.6,2.6 0 1,0 5.2,0 a2.6,2.6 0 1,0 -5.2,0 Z" />
+    <path android:fillColor="#1B1530" android:pathData="M51.2,70 L56.8,70 L54,73.6 Z" />
+</vector>

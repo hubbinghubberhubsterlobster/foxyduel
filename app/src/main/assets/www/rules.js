@@ -1,0 +1,746 @@
+'use strict';
+/* =========================================================
+   Foxyduel – Regel-Engine
+   Reiner Spielzustand + Aktionen. Kein DOM. Alle Entscheidungen
+   laufen über Controller (Mensch-UI oder Bot) per Promise, jedes
+   Ereignis über hooks.onEvent (UI kann darauf warten → langsame,
+   nachvollziehbare Gegnerzüge).
+   ========================================================= */
+(function(G){
+
+const WIN_LORE = 20;
+const HAND_START = 7;
+
+function rng(seed){
+  let a = seed >>> 0;
+  return () => { a |= 0; a = a + 0x6D2B79F5 | 0; let t = Math.imul(a ^ a >>> 15, 1 | a); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; };
+}
+const HARM_OPS = new Set(['damage', 'banish', 'exert', 'restrict', 'toDeck']);
+
+class Game {
+  /* opts: {defs: Map<id,def>, decks: [[id…],[id…]], names: [..], seed, ctrl: [c0,c1], hooks: {onEvent}} */
+  constructor(opts){
+    this.defs = opts.defs;
+    this.ctrl = opts.ctrl;
+    this.hooks = opts.hooks || {};
+    this.rand = rng(opts.seed || Date.now());
+    this.uidN = 1;
+    this.turn = 0;
+    this.active = 0;
+    this.over = false;
+    this.winner = null;
+    this.mods = [];
+    this.log = [];
+    this.songsThisTurn = 0;
+    this.players = [0, 1].map(i => ({
+      id: i, name: (opts.names || [])[i] || ('Spieler ' + (i + 1)), lore: 0,
+      deck: [], hand: [], inkwell: [], play: [], discard: [], inked: false
+    }));
+    opts.decks.forEach((list, i) => {
+      if(!list || !list.length) throw new Error('Deck ' + (i + 1) + ' ist leer');
+      for(const id of list){ if(this.defs.has(id)) this.players[i].deck.push(this.mk(id, i)); }
+      this.shuffle(this.players[i].deck);
+    });
+  }
+
+  /* ---------- Grundlagen ---------- */
+  mk(id, owner){ return {uid: this.uidN++, id, owner, exerted: false, damage: 0, dry: false, loc: null, under: [], boosted: 0, usedThisTurn: {}}; }
+  def(x){ return this.defs.get(typeof x === 'object' ? x.id : x); }
+  opp(p){ return 1 - p; }
+  shuffle(a){ for(let i = a.length - 1; i > 0; i--){ const j = Math.floor(this.rand() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; } return a; }
+  all(){ return this.players[0].play.concat(this.players[1].play); }
+  find(uid){
+    for(const p of this.players) for(const z of ['play', 'hand', 'inkwell', 'discard', 'deck']){
+      const c = p[z].find(x => (x.card || x).uid === uid);
+      if(c) return {inst: c.card || c, zone: z, p};
+    }
+    return null;
+  }
+  zoneOf(inst){ const f = this.find(inst.uid); return f ? f.zone : null; }
+  isType(inst, t){ return this.def(inst).type.toLowerCase() === t; }
+  async emit(ev){
+    ev.turn = this.turn;
+    this.log.push(ev);
+    if(this.hooks.onEvent) await this.hooks.onEvent(ev, this);
+  }
+  ask(p, req){ req.p = p; return this.ctrl[p].choose(req, this); }
+  readyInk(p){ return this.players[p].inkwell.filter(c => !c.exerted).length; }
+
+  /* ---------- Modifikatoren & Dauer ---------- */
+  durUntil(dur, targetOwner, controller){
+    const T = this.turn, act = this.active;
+    if(dur === 'turn') return {to: T};
+    if(dur === 'untilYourNext') return {before: act === controller ? T + 2 : T + 1};
+    if(dur === 'theirNext') return {to: act === targetOwner ? T + 2 : T + 1, from: act === targetOwner ? T + 2 : T + 1};
+    return {perm: true};
+  }
+  modActive(m){
+    if(m.perm) return true;
+    if(m.before != null) return this.turn < m.before;
+    if(m.to != null) return this.turn <= m.to;
+    return true;
+  }
+  addMod(inst, m, dur, controller){
+    const d = this.durUntil(dur || 'perm', inst.owner, controller);
+    // "während ihres nächsten Zuges": Einschränkungen gelten ab jetzt bis Ende jenes Zuges
+    this.mods.push(Object.assign({uid: inst.uid}, m, d));
+  }
+  cleanMods(){ this.mods = this.mods.filter(m => this.modActive(m) && this.find(m.uid) && this.zoneOf({uid: m.uid}) === 'play'); }
+
+  /* ---------- Bedingungen ---------- */
+  condOk(cond, inst, p){
+    if(!cond) return true;
+    const P = this.players[p];
+    if(cond.yourTurn === true && this.active !== p) return false;
+    if(cond.yourTurn === false && this.active === p) return false;
+    if(cond.selfDamaged === false && inst && inst.damage > 0) return false;
+    if(cond.selfDamaged === true && inst && !inst.damage) return false;
+    if(cond.selfExerted && inst && !inst.exerted) return false;
+    if(cond.selfAtLoc && inst && !inst.loc) return false;
+    if(cond.minChars != null){ const n = P.play.filter(c => this.isType(c, 'character') && (!cond.other || !inst || c.uid !== inst.uid)).length; if(n < cond.minChars) return false; }
+    if(cond.minHand != null && P.hand.length < cond.minHand) return false;
+    if(cond.maxHand != null && P.hand.length > cond.maxHand) return false;
+    if(cond.haveNamed && !P.play.some(c => (!inst || c.uid !== inst.uid) && this.def(c).name.toLowerCase() === cond.haveNamed)) return false;
+    if(cond.haveType && !P.play.some(c => this.isType(c, cond.haveType))) return false;
+    if(cond.oppMoreHand && !(this.players[this.opp(p)].hand.length > P.hand.length)) return false;
+    if(cond.playedSong && !this.songsThisTurn) return false;
+    return true;
+  }
+
+  /* ---------- Auswahl-Filter ---------- */
+  matches(inst, sel, ctrl, src){
+    const d = this.def(inst);
+    if(sel.types && !sel.types.includes(d.type.toLowerCase())) return false;
+    if(sel.side === 'own' && inst.owner !== ctrl) return false;
+    if(sel.side === 'opp' && inst.owner === ctrl) return false;
+    if(sel.other && src && inst.uid === src.uid) return false;
+    if(sel.damaged === true && !inst.damage) return false;
+    if(sel.damaged === false && inst.damage) return false;
+    if(sel.exerted === true && !inst.exerted) return false;
+    if(sel.exerted === false && inst.exerted) return false;
+    if(sel.subtype && !d.sub.includes(sel.subtype) && !d.sub.includes(sel.subtype.replace(/s$/, ''))) return false;
+    if(sel.name && d.name.toLowerCase() !== sel.name) return false;
+    if(sel.maxCost != null && d.cost > sel.maxCost) return false;
+    if(sel.minCost != null && d.cost < sel.minCost) return false;
+    if(sel.maxS != null && this.str(inst) > sel.maxS) return false;
+    if(sel.minS != null && this.str(inst) < sel.minS) return false;
+    if(sel.maxW != null && this.wp(inst) > sel.maxW) return false;
+    if(sel.minW != null && this.wp(inst) < sel.minW) return false;
+    if(sel.kw && !this.has(inst, sel.kw)) return false;
+    if(sel.atLoc && !inst.loc) return false;
+    if(sel.here && src && inst.loc !== src.uid) return false;
+    return true;
+  }
+
+  /* ---------- Werte inkl. statischer Effekte ---------- */
+  auras(){
+    const out = [];
+    for(const src of this.all()){
+      const d = this.def(src);
+      for(const a of d.abil){
+        if(a.kind !== 'static' || !a.ok) continue;
+        if(!this.condOk(a.cond, src, src.owner)) continue;
+        out.push({src, a});
+      }
+    }
+    return out;
+  }
+  auraHits(src, a, inst){
+    if(a.aura){
+      if(a.aura.sel.mode === 'self') return inst.uid === src.uid;
+      return this.matches(inst, a.aura.sel, src.owner, src);
+    }
+    return inst.uid === src.uid;
+  }
+  stat(inst, s){
+    const d = this.def(inst);
+    let v = s === 's' ? (d.str || 0) : s === 'w' ? (d.wp || 0) : (d.lore || 0);
+    for(const m of this.mods) if(m.uid === inst.uid && m.stat === s && this.modActive(m)) v += m.n;
+    for(const {src, a} of this.auras()) if(a.aura && a.aura.mods && this.auraHits(src, a, inst)) for(const md of a.aura.mods) if(md.stat === s) v += md.n;
+    return Math.max(0, v);
+  }
+  str(i){ return this.stat(i, 's'); }
+  wp(i){ return this.stat(i, 'w'); }
+  loreOf(i){ return this.stat(i, 'l'); }
+  // Keyword oder Flag. Gibt Wert (true/Zahl) zurück oder 0.
+  has(inst, k){
+    const d = this.def(inst);
+    let v = d.kw[k] || 0;
+    if(typeof v === 'object') v = v ? 1 : 0;
+    const add = x => { if(typeof x === 'number' && typeof v === 'number') v = v === true ? x : v + x; else if(x) v = v || x; };
+    for(const m of this.mods) if(m.uid === inst.uid && this.modActive(m) && (m.kw === k || m.flag === k)) add(m.v === undefined ? true : m.v);
+    for(const {src, a} of this.auras()){
+      if(!this.auraHits(src, a, inst)) continue;
+      if(a.aura && a.aura.kw && a.aura.kw.k === k) add(a.aura.kw.v);
+      if(a.aura && a.aura.flags && a.aura.flags.includes(k)) add(true);
+      if(!a.aura && src.uid === inst.uid && (a.flag === k || (a.flags && a.flags.includes(k)))) add(true);
+    }
+    return v;
+  }
+  costOf(inst, p){
+    const d = this.def(inst);
+    let red = 0;
+    for(const {src, a} of this.auras()){
+      if(!a.costRed || src.owner !== p || a.costRed.self) continue;
+      const c = a.costRed;
+      const t = d.type.toLowerCase();
+      const isSong = d.sub.includes('song');
+      if(c.what === 'card' || c.what === t || (c.what === 'song' && isSong)){
+        if(c.subtype && !d.sub.includes(c.subtype)) continue;
+        if(c.name && d.name.toLowerCase() !== c.name) continue;
+        red += c.n;
+      }
+    }
+    return Math.max(0, d.cost - red);
+  }
+
+  /* ---------- Spielstart ---------- */
+  async start(){
+    this.first = Math.floor(this.rand() * 2);
+    await this.emit({t: 'start', first: this.first});
+    for(const P of this.players) for(let i = 0; i < HAND_START; i++) this.drawRaw(P.id);
+    // Mulligan
+    for(const p of [this.first, this.opp(this.first)]){
+      const P = this.players[p];
+      const back = await this.ask(p, {kind: 'mulligan', p, cards: P.hand.slice()});
+      if(back && back.length){
+        for(const uid of back){ const i = P.hand.findIndex(c => c.uid === uid); if(i >= 0) P.deck.push(P.hand.splice(i, 1)[0]); }
+        for(let i = 0; i < back.length; i++) this.drawRaw(p);
+        this.shuffle(P.deck);
+      }
+      await this.emit({t: 'mulligan', p, n: back ? back.length : 0});
+    }
+    this.active = this.opp(this.first);
+    while(!this.over){
+      await this.startTurn();
+      if(this.over) break;
+      await this.mainPhase();
+      if(this.over) break;
+      await this.endTurn();
+    }
+    await this.emit({t: 'over', winner: this.winner, reason: this.overReason});
+    return this.winner;
+  }
+  drawRaw(p){ const P = this.players[p]; const c = P.deck.shift(); if(c) P.hand.push(c); return c; }
+  async draw(p, n = 1){
+    for(let i = 0; i < n; i++){
+      const c = this.drawRaw(p);
+      if(!c){ await this.emit({t: 'drawFail', p}); break; }
+      await this.emit({t: 'draw', p, uid: c.uid, id: c.id});
+    }
+  }
+
+  async startTurn(){
+    this.turn++;
+    this.active = this.opp(this.active);
+    const p = this.active, P = this.players[p];
+    P.inked = false;
+    this.songsThisTurn = 0;
+    this.cleanMods();
+    await this.emit({t: 'turnStart', p});
+    // Bereitmachen
+    for(const c of P.play){
+      c.usedThisTurn = {};
+      if(this.has(c, 'cantReady')){ await this.emit({t: 'note', p, text: this.def(c).full + ' wird nicht bereitgemacht.'}); }
+      else c.exerted = false;
+      c.dry = true;
+    }
+    for(const c of P.inkwell) c.exerted = false;
+    // Orte geben Legende
+    for(const c of P.play) if(this.isType(c, 'location')){
+      const l = this.loreOf(c);
+      if(l > 0) await this.gainLore(p, l, c);
+      if(this.over) return;
+    }
+    await this.fire('turnStart', {p});
+    if(this.over) return;
+    if(!(this.turn === 1)) await this.draw(p, 1);
+  }
+  async endTurn(){
+    const p = this.active;
+    await this.fire('turnEnd', {p});
+    await this.fire('eachTurnEnd', {p, any: true});
+    if(this.players[p].deck.length === 0 && !this.over) return this.lose(p, 'Deck leer');
+    await this.emit({t: 'turnEnd', p});
+  }
+  async mainPhase(){
+    const p = this.active;
+    for(let guard = 0; guard < 400 && !this.over; guard++){
+      const action = await this.ctrl[p].decide(this, p);
+      if(!action || action.type === 'end'){
+        // Reckless: muss herausfordern, wenn möglich
+        const reck = this.legal(p).filter(a => a.type === 'challenge' && this.has(this.find(a.uid).inst, 'reckless'));
+        if(reck.length && !(action && action.force)){ await this.emit({t: 'note', p, text: 'Leichtsinnig: Eine Figur muss noch herausfordern.'}); if(this.ctrl[p].isBot){ await this.act(p, reck[0]); continue; } continue; }
+        break;
+      }
+      await this.act(p, action);
+    }
+  }
+
+  /* ---------- Legale Aktionen ---------- */
+  canSingSong(singer, songCost){
+    const d = this.def(singer);
+    const s = this.has(singer, 'singer');
+    return Math.max(d.cost, typeof s === 'number' ? s : 0) >= songCost;
+  }
+  readyDry(c){ return !c.exerted && c.dry; }
+  challengeTargets(att){
+    const p = att.owner, o = this.players[this.opp(p)];
+    const evasiveOk = this.has(att, 'evasive') || this.has(att, 'alert');
+    const readyOk = this.has(att, 'challengeReady');
+    let t = o.play.filter(c => {
+      if(this.isType(c, 'location')) return !this.has(c, 'cantBeChallenged');
+      if(!this.isType(c, 'character')) return false;
+      if(!c.exerted && !readyOk) return false;
+      if(this.has(c, 'cantBeChallenged')) return false;
+      if(this.has(c, 'evasive') && !evasiveOk) return false;
+      return true;
+    });
+    const bg = t.filter(c => this.isType(c, 'character') && c.exerted && this.has(c, 'bodyguard'));
+    if(bg.length) t = bg;
+    return t;
+  }
+  legal(p){
+    if(this.over || this.active !== p) return [];
+    const P = this.players[p], out = [], ink = this.readyInk(p);
+    for(const c of P.hand){
+      const d = this.def(c);
+      if(!P.inked && d.ink) out.push({type: 'ink', uid: c.uid});
+      const cost = this.costOf(c, p);
+      if(cost <= ink) out.push({type: 'play', uid: c.uid, cost});
+      if(d.type === 'Character' && d.kw.shift && d.kw.shift.cost != null && d.kw.shift.cost <= ink){
+        for(const t of P.play) if(this.isType(t, 'character') && (d.kw.shift.universal || this.def(t).name === d.name) && t.uid !== c.uid)
+          out.push({type: 'shift', uid: c.uid, onto: t.uid, cost: d.kw.shift.cost});
+      }
+      if(d.sub.includes('song')){
+        const singers = P.play.filter(s => this.isType(s, 'character') && this.readyDry(s) && !this.has(s, 'cantSing'));
+        for(const s of singers) if(this.canSingSong(s, d.cost)) out.push({type: 'sing', uid: c.uid, singers: [s.uid]});
+        if(d.kw.singTogether){
+          const tot = singers.reduce((a, s) => a + Math.max(this.def(s).cost, +this.has(s, 'singer') || 0), 0);
+          if(tot >= d.kw.singTogether && !singers.some(s => this.canSingSong(s, d.cost))) out.push({type: 'singTogether', uid: c.uid, need: d.kw.singTogether});
+        }
+      }
+    }
+    for(const c of P.play){
+      const d = this.def(c);
+      if(d.type === 'Character'){
+        if(this.readyDry(c) && !this.has(c, 'cantQuest') && !this.has(c, 'reckless')) out.push({type: 'quest', uid: c.uid});
+        if(!c.exerted && (c.dry || this.has(c, 'rush')) && !this.has(c, 'cantChallenge'))
+          for(const t of this.challengeTargets(c)) out.push({type: 'challenge', uid: c.uid, target: t.uid});
+        for(const l of P.play) if(this.isType(l, 'location') && c.loc !== l.uid && (this.def(l).move || 0) <= ink && !c.usedThisTurn.moved)
+          out.push({type: 'move', uid: c.uid, loc: l.uid, cost: this.def(l).move || 0});
+      }
+      d.abil.forEach((a, i) => {
+        if(a.kind !== 'activated') return;
+        const cost = a.cost;
+        if(cost.exert && (c.exerted || (d.type === 'Character' && !c.dry))) return;
+        if(cost.ink > ink) return;
+        if(cost.discard > P.hand.length) return;
+        out.push({type: 'activate', uid: c.uid, idx: i, cost: cost.ink});
+      });
+      if(d.kw.boost && !c.usedThisTurn.boost && d.kw.boost <= ink && P.deck.length) out.push({type: 'boost', uid: c.uid, cost: d.kw.boost});
+    }
+    out.push({type: 'end'});
+    return out;
+  }
+  async payInk(p, n){
+    let left = n;
+    for(const c of this.players[p].inkwell){ if(left <= 0) break; if(!c.exerted){ c.exerted = true; left--; } }
+  }
+
+  /* ---------- Aktionen ausführen ---------- */
+  async act(p, a){
+    const P = this.players[p];
+    const ok = this.legal(p).some(x => x.type === a.type && x.uid === a.uid && (x.target == null || x.target === a.target) && (x.onto == null || x.onto === a.onto) && (x.loc == null || x.loc === a.loc) && (x.idx == null || x.idx === a.idx) && (x.type !== 'sing' || x.singers[0] === (a.singers || [])[0]));
+    if(!ok){ await this.emit({t: 'illegal', p, a}); return false; }
+    const f = this.find(a.uid), inst = f.inst;
+    switch(a.type){
+      case 'ink': {
+        P.hand.splice(P.hand.indexOf(inst), 1);
+        inst.exerted = false;
+        P.inkwell.push(inst); P.inked = true;
+        await this.emit({t: 'ink', p, uid: inst.uid, id: inst.id});
+        await this.fire('ownInk', {p});
+        break;
+      }
+      case 'play': await this.payInk(p, a.cost); await this.playCard(p, inst, {}); break;
+      case 'shift': await this.payInk(p, a.cost); await this.playCard(p, inst, {onto: this.find(a.onto).inst}); break;
+      case 'sing': await this.playCard(p, inst, {singers: a.singers.map(u => this.find(u).inst)}); break;
+      case 'singTogether': {
+        const cands = P.play.filter(s => this.isType(s, 'character') && this.readyDry(s));
+        const picked = await this.ask(p, {kind: 'target', prompt: 'Figuren zum gemeinsamen Singen wählen (Summe Kosten ≥ ' + a.need + ')', options: cands.map(c => c.uid), min: 1, max: cands.length, intent: 'sing', need: a.need});
+        const sing = (picked || []).map(u => this.find(u).inst);
+        const tot = sing.reduce((s, c) => s + Math.max(this.def(c).cost, +this.has(c, 'singer') || 0), 0);
+        if(tot < a.need){ await this.emit({t: 'note', p, text: 'Nicht genug Kosten zum gemeinsamen Singen.'}); return false; }
+        await this.playCard(p, inst, {singers: sing});
+        break;
+      }
+      case 'quest': await this.quest(inst); break;
+      case 'challenge': await this.challenge(inst, this.find(a.target).inst); break;
+      case 'move': {
+        const loc = this.find(a.loc).inst;
+        await this.payInk(p, a.cost);
+        inst.loc = loc.uid; inst.usedThisTurn.moved = true;
+        await this.emit({t: 'move', p, uid: inst.uid, id: inst.id, loc: loc.uid, locId: loc.id});
+        await this.fire('moves', {p, inst});
+        break;
+      }
+      case 'activate': {
+        const ab = this.def(inst).abil[a.idx];
+        if(ab.cost.exert) inst.exerted = true;
+        await this.payInk(p, ab.cost.ink);
+        if(ab.cost.discard) await this.discardChoose(p, ab.cost.discard, inst);
+        await this.emit({t: 'activate', p, uid: inst.uid, id: inst.id, name: ab.name, text: ab.text});
+        if(ab.cost.banishSelf) await this.banish(inst, {});
+        await this.resolve(ab.steps, {src: inst, p, text: ab.text, ok: ab.ok});
+        break;
+      }
+      case 'boost': {
+        await this.payInk(p, a.cost);
+        const top = P.deck.shift();
+        if(top){ inst.under.push(top.id); inst.boosted++; inst.usedThisTurn.boost = true; }
+        await this.emit({t: 'boost', p, uid: inst.uid, id: inst.id});
+        break;
+      }
+    }
+    await this.check();
+    return true;
+  }
+
+  async playCard(p, inst, how){
+    const P = this.players[p], d = this.def(inst);
+    P.hand.splice(P.hand.indexOf(inst), 1);
+    if(how.singers) for(const s of how.singers) s.exerted = true;
+    if(d.type === 'Action'){
+      await this.emit({t: 'play', p, uid: inst.uid, id: inst.id, sung: how.singers ? how.singers.map(s => s.uid) : null});
+      if(d.sub.includes('song')){
+        this.songsThisTurn++;
+        if(how.singers) for(const s of how.singers) await this.fire('sings', {p, inst: s});
+        await this.fire('ownPlaySong', {p});
+      } else await this.fire('ownPlayAction', {p});
+      await this.resolve(d.action.steps, {src: inst, p, text: d.action.text, ok: d.action.ok, isAction: true});
+      if(this.zoneOf(inst) !== 'discard') P.discard.push(inst);
+      return;
+    }
+    inst.exerted = false; inst.damage = 0; inst.dry = false; inst.loc = null; inst.usedThisTurn = {};
+    if(how.onto){
+      const old = how.onto;
+      P.play.splice(P.play.indexOf(old), 1);
+      inst.under = old.under.concat([old.id]);
+      inst.exerted = old.exerted; inst.damage = old.damage; inst.dry = old.dry; inst.loc = old.loc;
+      this.mods = this.mods.filter(m => m.uid !== old.uid);
+      P.play.push(inst);
+      await this.emit({t: 'shift', p, uid: inst.uid, id: inst.id, onto: old.uid, ontoId: old.id});
+    } else {
+      P.play.push(inst);
+      if(this.has(inst, 'entersExerted')) inst.exerted = true;
+      await this.emit({t: 'play', p, uid: inst.uid, id: inst.id});
+      if(d.type === 'Character' && d.kw.bodyguard){
+        const yes = await this.ask(p, {kind: 'yesno', prompt: d.full + ': Erschöpft ins Spiel bringen (Leibwache)?', intent: 'bodyguard', uid: inst.uid});
+        if(yes){ inst.exerted = true; await this.emit({t: 'exert', p, uid: inst.uid, id: inst.id, why: 'Leibwache'}); }
+      }
+    }
+    await this.fire('play', {p, inst, only: inst});
+    if(d.type === 'Character'){
+      await this.fire('ownPlayChar', {p, inst, except: inst});
+      if(d.sub.includes('floodborn')) await this.fire('ownPlayFloodborn', {p, inst, except: inst});
+      await this.fire('oppPlayChar', {p: this.opp(p), inst});
+    } else if(d.type === 'Item') await this.fire('ownPlayItem', {p, inst, except: inst});
+  }
+
+  async quest(inst){
+    const p = inst.owner;
+    inst.exerted = true;
+    const l = this.loreOf(inst);
+    await this.emit({t: 'quest', p, uid: inst.uid, id: inst.id, lore: l});
+    await this.gainLore(p, l, inst);
+    if(this.over) return;
+    if(this.has(inst, 'support')){
+      const others = this.players[p].play.filter(c => c.uid !== inst.uid && this.isType(c, 'character'));
+      if(others.length){
+        const pick = await this.ask(p, {kind: 'target', prompt: 'Unterstützung: ' + this.str(inst) + ' Stärke an eine andere Figur geben?', options: others.map(c => c.uid), min: 0, max: 1, intent: 'help', src: inst.uid, op: 'support'});
+        if(pick && pick.length){
+          const t = this.find(pick[0]).inst;
+          this.addMod(t, {stat: 's', n: this.str(inst)}, 'turn', p);
+          await this.emit({t: 'buff', p, uid: t.uid, id: t.id, text: '+' + this.str(inst) + ' Stärke (Unterstützung)'});
+        }
+      }
+    }
+    await this.fire('quest', {p, inst, only: inst});
+    await this.fire('ownQuest', {p, inst, except: inst});
+    if(inst.loc){ const loc = this.find(inst.loc); if(loc && loc.zone === 'play') await this.fire('questHere', {p: loc.inst.owner, inst, only: loc.inst}); }
+  }
+
+  async challenge(att, tgt){
+    const p = att.owner;
+    att.exerted = true;
+    await this.emit({t: 'challenge', p, uid: att.uid, id: att.id, target: tgt.uid, targetId: tgt.id});
+    await this.fire('challenges', {p, inst: att, only: att, other: tgt});
+    if(this.isType(tgt, 'character')) await this.fire('challenged', {p: tgt.owner, inst: tgt, only: tgt, other: att});
+    if(tgt.loc){ const loc = this.find(tgt.loc); if(loc && loc.zone === 'play') await this.fire('challengedHere', {p: loc.inst.owner, inst: tgt, only: loc.inst}); }
+    if(this.zoneOf(att) !== 'play' || this.zoneOf(tgt) !== 'play'){ await this.check(); return; }
+    const aStr = this.str(att) + (+this.has(att, 'challenger') || 0);
+    const dStr = this.isType(tgt, 'location') ? 0 : this.str(tgt);
+    const toT = Math.max(0, aStr - (+this.has(tgt, 'resist') || 0));
+    const toA = Math.max(0, dStr - (+this.has(att, 'resist') || 0));
+    if(!this.has(tgt, 'noDamage')) tgt.damage += toT;
+    if(!this.has(att, 'noDamage')) att.damage += toA;
+    await this.emit({t: 'clash', p, uid: att.uid, id: att.id, target: tgt.uid, targetId: tgt.id, dealt: toT, taken: toA});
+    if(toT) await this.fire('damaged', {p: tgt.owner, inst: tgt, only: tgt});
+    if(toA) await this.fire('damaged', {p, inst: att, only: att});
+    const dies = c => this.zoneOf(c) === 'play' && !this.isType(c, 'item') && c.damage > 0 && c.damage >= this.wp(c);
+    const tDies = dies(tgt), aDies = dies(att);
+    if(tDies) await this.banish(tgt, {challenge: true, by: aDies ? null : att});
+    if(aDies) await this.banish(att, {challenge: true, by: tDies ? null : tgt});
+    await this.check();
+  }
+
+  async gainLore(p, n, src){
+    if(n <= 0) return;
+    this.players[p].lore += n;
+    await this.emit({t: 'lore', p, n, total: this.players[p].lore, uid: src && src.uid, id: src && src.id});
+    if(this.players[p].lore >= WIN_LORE) await this.win(p, WIN_LORE + ' Legende erreicht');
+  }
+  async loseLore(p, n, src){
+    const P = this.players[p];
+    const real = Math.min(P.lore, n);
+    P.lore -= real;
+    await this.emit({t: 'loreLoss', p, n: real, total: P.lore, uid: src && src.uid, id: src && src.id});
+  }
+  async win(p, why){ if(this.over) return; this.over = true; this.winner = p; this.overReason = why; }
+  async lose(p, why){ return this.win(this.opp(p), why); }
+
+  async damage(inst, n, opts = {}){
+    if(this.zoneOf(inst) !== 'play' || n <= 0) return 0;
+    if(this.has(inst, 'noDamage')) return 0;
+    const real = opts.counters ? n : Math.max(0, n - (+this.has(inst, 'resist') || 0));
+    if(!real) return 0;
+    inst.damage += real;
+    await this.emit({t: 'damage', p: inst.owner, uid: inst.uid, id: inst.id, n: real, src: opts.src && opts.src.uid});
+    await this.fire('damaged', {p: inst.owner, inst, only: inst});
+    return real;
+  }
+  async banish(inst, info){
+    const f = this.find(inst.uid);
+    if(!f || f.zone !== 'play') return;
+    const P = f.p;
+    P.play.splice(P.play.indexOf(inst), 1);
+    this.mods = this.mods.filter(m => m.uid !== inst.uid);
+    for(const c of P.play) if(c.loc === inst.uid) c.loc = null;
+    for(const id of inst.under) P.discard.push(this.mk(id, P.id));
+    inst.under = []; inst.damage = 0; inst.exerted = false; inst.loc = null;
+    P.discard.push(inst);
+    await this.emit({t: 'banish', p: P.id, uid: inst.uid, id: inst.id, challenge: !!info.challenge});
+    // Auslöser: Karte ist schon in der Ablage, ihre "wenn verbannt"-Fähigkeiten laufen trotzdem
+    await this.fireFor(inst, 'banished', {p: P.id, inst});
+    if(info.challenge) await this.fireFor(inst, 'banishedInChallenge', {p: P.id, inst});
+    if(info.challenge && info.by && this.zoneOf(info.by) === 'play') await this.fireFor(info.by, 'banishesInChallenge', {p: info.by.owner, inst: info.by, other: inst});
+    if(this.isType(inst, 'character')){
+      await this.fire('ownBanished', {p: P.id, inst, except: inst});
+      await this.fire('oppBanished', {p: this.opp(P.id), inst});
+    }
+  }
+  // Zustandsprüfung: alles mit Schaden ≥ Willenskraft wird verbannt
+  async check(){
+    for(let loop = 0; loop < 20; loop++){
+      const dead = this.all().filter(c => (this.isType(c, 'character') || this.isType(c, 'location')) && c.damage > 0 && c.damage >= this.wp(c));
+      if(!dead.length) break;
+      for(const c of dead) await this.banish(c, {});
+    }
+  }
+
+  /* ---------- Auslöser ---------- */
+  async fire(ev, info){
+    // Reihenfolge: aktiver Spieler zuerst
+    const order = [this.active, this.opp(this.active)];
+    for(const p of order){
+      for(const src of this.players[p].play.slice()){
+        if(info.only && src.uid !== info.only.uid) continue;
+        if(info.except && src.uid === info.except.uid) continue;
+        if(!info.only && !info.any && src.owner !== info.p) continue;
+        await this.fireFor(src, ev, info);
+        if(this.over) return;
+      }
+    }
+  }
+  async fireFor(src, ev, info){
+    const d = this.def(src);
+    for(const a of d.abil){
+      if(a.kind !== 'triggered' || !a.on || !a.on.includes(ev)) continue;
+      if(ev === 'turnStart' || ev === 'turnEnd'){ if(src.owner !== info.p) continue; }
+      if(!this.condOk(a.cond, src, src.owner)) continue;
+      await this.emit({t: 'trigger', p: src.owner, uid: src.uid, id: src.id, name: a.name, text: a.text});
+      await this.resolve(a.steps, {src, p: src.owner, text: a.text, ok: a.ok, other: info.other});
+      if(this.over) return;
+    }
+  }
+
+  /* ---------- Effekte auflösen ---------- */
+  candidates(sel, ctx){
+    const pool = this.all().filter(c => this.matches(c, sel, ctx.p, ctx.src));
+    // Ward: Gegner können die Karte nicht wählen
+    return pool.filter(c => !(sel.mode === 'chosen' && c.owner !== ctx.p && this.has(c, 'ward')));
+  }
+  async targets(sel, ctx, step){
+    if(!sel) return [];
+    if(sel.mode === 'self') return ctx.src && this.zoneOf(ctx.src) === 'play' ? [ctx.src] : [];
+    if(sel.mode === 'ref') return (ctx.last || []).filter(c => this.zoneOf(c) === 'play');
+    const cands = this.candidates(sel, ctx);
+    if(sel.mode === 'all') return cands;
+    if(!cands.length) return [];
+    const max = Math.min(sel.count || 1, cands.length);
+    const min = sel.upTo ? 0 : max;
+    const intent = sel.side === 'own' ? 'help' : (HARM_OPS.has(step.op) || (step.op === 'mod' && step.n < 0) || step.op === 'toHand' || step.op === 'inkSel') ? 'harm' : 'help';
+    const pick = await this.ask(ctx.p, {kind: 'target', prompt: describeStep(step, this), options: cands.map(c => c.uid), min, max, intent, op: step.op, src: ctx.src && ctx.src.uid, step});
+    const out = (pick || []).map(u => this.find(u)).filter(Boolean).map(f => f.inst);
+    // Vanish: vom Gegner durch eine Aktion gewählt → verbannt
+    if(ctx.isAction) for(const c of out) if(c.owner !== ctx.p && this.has(c, 'vanish')){ await this.emit({t: 'note', p: c.owner, text: this.def(c).full + ' verschwindet (Vanish).'}); await this.banish(c, {}); }
+    return out.filter(c => this.zoneOf(c) === 'play');
+  }
+  async resolve(steps, ctx){
+    ctx.last = ctx.last || (ctx.other ? [ctx.other] : []);
+    let prevDone = true;
+    for(const st of steps){
+      if(this.over) return;
+      if(st.ifPrev && !prevDone) continue;
+      if(st.cond && !this.condOk(st.cond, ctx.src, ctx.p)) { prevDone = false; continue; }
+      if(st.may){
+        const yes = await this.ask(ctx.p, {kind: 'yesno', prompt: (ctx.src ? this.def(ctx.src).full + ': ' : '') + describeStep(st, this) + '?', intent: 'may', step: st, src: ctx.src && ctx.src.uid});
+        if(!yes){ prevDone = false; continue; }
+      }
+      prevDone = await this.step(st, ctx);
+      await this.check();
+    }
+    if(ctx.look && ctx.look.length){ this.players[ctx.p].deck.push(...ctx.look); ctx.look = []; }
+  }
+  async step(st, ctx){
+    const p = ctx.p, P = this.players[p], o = this.opp(p);
+    const whoList = w => w === 'each' ? [p, o] : w === 'opp' ? [o] : [p];
+    switch(st.op){
+      case 'draw': for(const q of whoList(st.who)) await this.draw(q, st.n); return true;
+      case 'drawTo': { const n = st.n - P.hand.length; if(n > 0) await this.draw(p, n); return n > 0; }
+      case 'discard': for(const q of whoList(st.who)) await this.discardChoose(q, st.n, ctx.src, st.random); return true;
+      case 'discardHand': for(const q of whoList(st.who)){ const Q = this.players[q]; while(Q.hand.length){ const c = Q.hand.shift(); Q.discard.push(c); await this.emit({t: 'discard', p: q, uid: c.uid, id: c.id}); } } return true;
+      case 'gainLore': await this.gainLore(p, st.n, ctx.src); return true;
+      case 'loseLore': await this.loseLore(o, st.n, ctx.src); return true;
+      case 'inkTop': { const c = P.deck.shift(); if(!c) return false; c.exerted = !!st.exerted; P.inkwell.push(c); await this.emit({t: 'inkEffect', p, uid: c.uid, id: c.id}); return true; }
+      case 'lookTop': { ctx.look = P.deck.splice(0, st.n); await this.emit({t: 'look', p, n: ctx.look.length, ids: ctx.look.map(c => c.id)}); return true; }
+      case 'lookPick': {
+        const ok = (ctx.look || []).filter(c => { const d = this.def(c); if(st.type === 'song') return d.sub.includes('song'); if(st.type && d.type.toLowerCase() !== st.type) return false; if(st.subtype && !d.sub.includes(st.subtype)) return false; return true; });
+        if(!ok.length) return false;
+        const pick = await this.ask(p, {kind: 'cards', prompt: 'Karte auf die Hand nehmen', cards: ok.map(c => c.uid), ids: ok.map(c => c.id), min: st.may ? 0 : 1, max: 1});
+        if(!pick || !pick.length) return false;
+        const c = ctx.look.find(x => x.uid === pick[0]); ctx.look.splice(ctx.look.indexOf(c), 1); P.hand.push(c);
+        await this.emit({t: 'reveal', p, uid: c.uid, id: c.id, to: 'Hand'});
+        return true;
+      }
+      case 'lookRest': { if(ctx.look){ if(st.top) P.deck.unshift(...ctx.look); else P.deck.push(...ctx.look); ctx.look = []; } return true; }
+      case 'fromDiscard': {
+        const ok = P.discard.filter(c => { const d = this.def(c); if(st.type === 'song') return d.sub.includes('song'); if(st.type && d.type.toLowerCase() !== st.type) return false; if(st.subtype && !d.sub.includes(st.subtype)) return false; if(st.name && d.name.toLowerCase() !== st.name) return false; if(st.maxCost != null && d.cost > st.maxCost) return false; return true; });
+        if(!ok.length) return false;
+        const pick = await this.ask(p, {kind: 'cards', prompt: 'Karte aus der Ablage wählen', cards: ok.map(c => c.uid), ids: ok.map(c => c.id), min: 1, max: 1});
+        if(!pick || !pick.length) return false;
+        const c = P.discard.find(x => x.uid === pick[0]); P.discard.splice(P.discard.indexOf(c), 1);
+        if(st.to === 'inkwell'){ c.exerted = true; P.inkwell.push(c); } else if(st.to === 'deckTop') P.deck.unshift(c); else P.hand.push(c);
+        await this.emit({t: 'reveal', p, uid: c.uid, id: c.id, to: st.to === 'inkwell' ? 'Tintenfass' : st.to === 'deckTop' ? 'Deck' : 'Hand', from: 'Ablage'});
+        return true;
+      }
+      case 'manual': {
+        await this.emit({t: 'manual', p, uid: ctx.src && ctx.src.uid, id: ctx.src && ctx.src.id, text: st.text, full: ctx.text});
+        await this.ask(p, {kind: 'manual', text: st.text, full: ctx.text, src: ctx.src && ctx.src.uid});
+        return true;
+      }
+    }
+    // Zielbasierte Effekte
+    const ts = await this.targets(st.sel, ctx, st);
+    if(!ts.length) return false;
+    ctx.last = ts;
+    for(const t of ts){
+      if(this.over) return true;
+      switch(st.op){
+        case 'damage': await this.damage(t, st.n, {counters: st.counters, src: ctx.src}); break;
+        case 'heal': { const n = Math.min(t.damage, st.n); t.damage -= n; if(n) await this.emit({t: 'heal', p: t.owner, uid: t.uid, id: t.id, n}); break; }
+        case 'banish': await this.banish(t, {}); break;
+        case 'toHand': { const Q = this.players[t.owner]; Q.play.splice(Q.play.indexOf(t), 1); this.mods = this.mods.filter(m => m.uid !== t.uid); for(const c of Q.play) if(c.loc === t.uid) c.loc = null; for(const id of t.under) Q.discard.push(this.mk(id, Q.id)); t.under = []; t.damage = 0; t.exerted = false; t.loc = null; Q.hand.push(t); await this.emit({t: 'toHand', p: t.owner, uid: t.uid, id: t.id}); break; }
+        case 'toDeck': { const Q = this.players[t.owner]; Q.play.splice(Q.play.indexOf(t), 1); this.mods = this.mods.filter(m => m.uid !== t.uid); t.damage = 0; t.exerted = false; t.loc = null; Q.deck.push(t); this.shuffle(Q.deck); await this.emit({t: 'toDeck', p: t.owner, uid: t.uid, id: t.id}); break; }
+        case 'inkSel': { const Q = this.players[t.owner]; Q.play.splice(Q.play.indexOf(t), 1); this.mods = this.mods.filter(m => m.uid !== t.uid); t.damage = 0; t.exerted = !!st.exerted; t.loc = null; Q.inkwell.push(t); await this.emit({t: 'inkEffect', p: t.owner, uid: t.uid, id: t.id}); break; }
+        case 'ready': t.exerted = false; await this.emit({t: 'ready', p: t.owner, uid: t.uid, id: t.id}); break;
+        case 'exert': t.exerted = true; await this.emit({t: 'exert', p: t.owner, uid: t.uid, id: t.id}); break;
+        case 'mod': {
+          this.addMod(t, {stat: st.stat, n: st.n}, st.dur, p);
+          if(st.also) this.addMod(t, {stat: st.also.stat, n: st.also.n}, st.dur, p);
+          await this.emit({t: 'buff', p: t.owner, uid: t.uid, id: t.id, text: fmtMod(st)});
+          break;
+        }
+        case 'grant': this.addMod(t, {kw: st.kw, v: st.v}, st.dur, p); await this.emit({t: 'buff', p: t.owner, uid: t.uid, id: t.id, text: 'erhält ' + kwDe(st.kw, st.v)}); break;
+        case 'restrict': for(const w of st.what) this.addMod(t, {flag: 'cant' + w[0].toUpperCase() + w.slice(1), v: true}, st.dur === 'perm' ? 'theirNext' : st.dur, p);
+          await this.emit({t: 'buff', p: t.owner, uid: t.uid, id: t.id, text: 'kann nicht ' + st.what.map(w => ({quest: 'questen', challenge: 'herausfordern', ready: 'bereitgemacht werden'})[w]).join(' / ')}); break;
+      }
+    }
+    return true;
+  }
+  async discardChoose(p, n, src, random){
+    const P = this.players[p];
+    for(let i = 0; i < n && P.hand.length; i++){
+      let c;
+      if(random) c = P.hand[Math.floor(this.rand() * P.hand.length)];
+      else { const pick = await this.ask(p, {kind: 'cards', prompt: 'Karte abwerfen', cards: P.hand.map(c => c.uid), ids: P.hand.map(c => c.id), min: 1, max: 1, intent: 'discard'}); c = P.hand.find(x => x.uid === (pick || [])[0]) || P.hand[0]; }
+      P.hand.splice(P.hand.indexOf(c), 1); P.discard.push(c);
+      await this.emit({t: 'discard', p, uid: c.uid, id: c.id});
+    }
+  }
+
+  /* ---------- Manuelle Korrekturen (Werkzeugkasten) ---------- */
+  async manualEdit(p, op, uid, n){
+    const f = uid != null ? this.find(uid) : null, c = f && f.inst;
+    switch(op){
+      case 'damage+': c.damage += (n || 1); break;
+      case 'damage-': c.damage = Math.max(0, c.damage - (n || 1)); break;
+      case 'banish': await this.banish(c, {}); break;
+      case 'exert': c.exerted = true; break;
+      case 'ready': c.exerted = false; break;
+      case 'toHand': if(f.zone === 'play'){ f.p.play.splice(f.p.play.indexOf(c), 1); c.damage = 0; c.exerted = false; } else if(f.zone === 'discard') f.p.discard.splice(f.p.discard.indexOf(c), 1); else return; f.p.hand.push(c); break;
+      case 'draw': await this.draw(p, 1); break;
+      case 'lore+': await this.gainLore(p, n || 1); break;
+      case 'lore-': await this.loseLore(p, n || 1); break;
+      case 'oppLore-': await this.loseLore(this.opp(p), n || 1); break;
+      case 'discardCard': if(f.zone === 'hand'){ f.p.hand.splice(f.p.hand.indexOf(c), 1); f.p.discard.push(c); } break;
+    }
+    await this.emit({t: 'manualEdit', p, op, uid, id: c && c.id});
+    await this.check();
+  }
+}
+
+/* ---------- Texte für Anzeige ---------- */
+const KW_DE = {rush: 'Ansturm', evasive: 'Ausweichen', bodyguard: 'Leibwache', ward: 'Schutz', support: 'Unterstützung', reckless: 'Leichtsinnig', vanish: 'Verschwinden', alert: 'Wachsam', challenger: 'Herausforderer', resist: 'Widerstand', singer: 'Sänger', singTogether: 'Gemeinsam singen', shift: 'Gestaltwandel', boost: 'Boost', challengeReady: 'darf bereite Figuren herausfordern', cantBeChallenged: 'kann nicht herausgefordert werden'};
+function kwDe(k, v){ return (KW_DE[k] || k) + (typeof v === 'number' ? ' +' + v : ''); }
+function fmtMod(st){ const nm = {s: 'Stärke', w: 'Willenskraft', l: 'Legende'}; let t = (st.n > 0 ? '+' : '') + st.n + ' ' + nm[st.stat]; if(st.also) t += ', ' + (st.also.n > 0 ? '+' : '') + st.also.n + ' ' + nm[st.also.stat]; return t + (st.dur === 'turn' ? ' (diesen Zug)' : ''); }
+function describeStep(st, g){
+  const s = st.sel || {};
+  const what = s.side === 'opp' ? 'gegnerische Figur' : s.side === 'own' ? 'eigene Figur' : 'Figur';
+  switch(st.op){
+    case 'damage': return st.n + ' Schaden an ' + what;
+    case 'heal': return 'Bis zu ' + st.n + ' Schaden entfernen von ' + what;
+    case 'banish': return what + ' verbannen';
+    case 'toHand': return what + ' auf die Hand zurück';
+    case 'toDeck': return what + ' ins Deck mischen';
+    case 'ready': return what + ' bereitmachen';
+    case 'exert': return what + ' erschöpfen';
+    case 'mod': return what + ': ' + fmtMod(st);
+    case 'grant': return what + ' erhält ' + kwDe(st.kw, st.v);
+    case 'restrict': return what + ' einschränken';
+    case 'draw': return st.n + ' Karte(n) ziehen';
+    case 'discard': return st.n + ' Karte(n) abwerfen';
+    case 'gainLore': return st.n + ' Legende erhalten';
+    case 'loseLore': return 'Gegner verliert ' + st.n + ' Legende';
+    case 'inkTop': return 'Oberste Deckkarte ins Tintenfass';
+    case 'inkSel': return what + ' ins Tintenfass';
+    case 'fromDiscard': return 'Karte aus der Ablage holen';
+    case 'lookPick': return 'Karte auf die Hand nehmen';
+    case 'manual': return 'Effekt von Hand ausführen';
+    default: return st.op;
+  }
+}
+
+G.RULES = {Game, describeStep, kwDe, WIN_LORE};
+})(typeof window !== 'undefined' ? window : globalThis);

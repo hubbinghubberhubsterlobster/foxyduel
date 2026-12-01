@@ -1,0 +1,408 @@
+'use strict';
+/* =========================================================
+   Foxyduel – Fähigkeiten-Parser
+   Übersetzt den englischen Kartentext (LorcanaJSON) in
+   ausführbare Effekt-Bausteine. Was nicht erkannt wird, wird
+   als "manual" markiert und im Spiel von Hand aufgelöst.
+   ========================================================= */
+(function(G){
+
+const NUM = {a:1, an:1, one:1, two:2, three:3, four:4, five:5, six:6, seven:7, eight:8, nine:9, ten:10};
+const num = s => s == null ? null : (NUM[s] != null ? NUM[s] : (isNaN(+s) ? null : +s));
+const W = "(a|an|one|two|three|four|five|six|seven|eight|nine|ten|\\d+)";
+
+// Symbole aus LorcanaJSON (und Varianten) auf Platzhalter abbilden
+function sym(t){
+  return String(t || '')
+    .replace(/⬡/g, '{i}').replace(/[◊◇⟡]/g, '{l}').replace(/¤/g, '{s}').replace(/⛉/g, '{w}').replace(/⟳/g, '{e}')
+    .replace(/\{(I|L|S|W|E)\}/g, (m, c) => '{' + c.toLowerCase() + '}')
+    .replace(/[’‘]/g, "'").replace(/[“”]/g, '"');
+}
+function clean(t){
+  return sym(t).replace(/\([^)]*\)/g, ' ').replace(/\s+/g, ' ').trim().toLowerCase();
+}
+
+/* ---------------- Keywords ---------------- */
+const KW_FLAGS = ['rush', 'evasive', 'bodyguard', 'ward', 'support', 'reckless', 'vanish', 'alert'];
+function parseKeyword(text){
+  const t = clean(text);
+  let m;
+  for(const k of KW_FLAGS) if(new RegExp('^' + k + '\\b').test(t)) return {k, v: true};
+  if((m = t.match(/^challenger \+(\d+)/))) return {k: 'challenger', v: +m[1]};
+  if((m = t.match(/^resist \+(\d+)/))) return {k: 'resist', v: +m[1]};
+  if((m = t.match(/^singer (\d+)/))) return {k: 'singer', v: +m[1]};
+  if((m = t.match(/^sing together (\d+)/))) return {k: 'singTogether', v: +m[1]};
+  if((m = t.match(/^boost (\d+)/))) return {k: 'boost', v: +m[1]};
+  if((m = t.match(/^(universal |[a-z]+ )?shift:? (\d+)/))) return {k: 'shift', v: {cost: +m[2], universal: !!(m[1] && m[1].trim() === 'universal')}};
+  if(/^(universal |[a-z]+ )?shift\b/.test(t)) return {k: 'shift', v: {cost: null, manual: true}};
+  return null;
+}
+
+/* ---------------- Auswahl ("chosen character" …) ---------------- */
+const TYPE_RE = '(character, item,? or location|character or location|character or item|item or location|characters?|items?|locations?|cards?)';
+function typesOf(w){
+  if(!w) return ['character'];
+  const out = [];
+  if(/character/.test(w)) out.push('character');
+  if(/item/.test(w)) out.push('item');
+  if(/location/.test(w)) out.push('location');
+  if(/card/.test(w) && !out.length) out.push('character', 'item', 'location');
+  return out.length ? out : ['character'];
+}
+function statusWords(s, sel){
+  for(const w of (s || '').trim().split(/\s+/)){
+    if(!w) continue;
+    if(w === 'opposing') sel.side = 'opp';
+    else if(w === 'damaged') sel.damaged = true;
+    else if(w === 'undamaged') sel.damaged = false;
+    else if(w === 'exerted') sel.exerted = true;
+    else if(w === 'ready') sel.exerted = false;
+    else if(w === 'other') sel.other = true;
+    else sel.subtype = (sel.subtype ? sel.subtype + ' ' : '') + w;
+  }
+}
+// Nachgestellte Filter: "with 2 {s} or less", "with cost 3 or less", "named X", "of yours", "here"
+function trailing(rest, sel){
+  let used = 0, m;
+  for(let guard = 0; guard < 6; guard++){
+    const r = rest.slice(used);
+    if((m = r.match(/^ of yours/))){ sel.side = 'own'; used += m[0].length; continue; }
+    if((m = r.match(/^ in play/))){ used += m[0].length; continue; }
+    if((m = r.match(/^ with (\d+) \{(s|w|l)\} or (less|more)/))){ sel[(m[3] === 'less' ? 'max' : 'min') + m[2].toUpperCase()] = +m[1]; used += m[0].length; continue; }
+    if((m = r.match(/^ with cost (\d+) or (less|more)/))){ sel[m[2] === 'less' ? 'maxCost' : 'minCost'] = +m[1]; used += m[0].length; continue; }
+    if((m = r.match(/^ with no damage/))){ sel.damaged = false; used += m[0].length; continue; }
+    if((m = r.match(/^ with (evasive|bodyguard|rush|ward|reckless|support)/))){ sel.kw = m[1]; used += m[0].length; continue; }
+    if((m = r.match(/^ named ([a-z0-9'.\- ]+?)(?=$|[,.]| and | to | from | in | into | gets?| gains?| can| this turn| or )/))){ sel.name = m[1].trim(); used += m[0].length; continue; }
+    if((m = r.match(/^ (here|at this location|at a location)/))){ sel.here = m[1] !== 'at a location'; sel.atLoc = true; used += m[0].length; continue; }
+    break;
+  }
+  return used;
+}
+function parseSel(s){
+  let m;
+  s = s.replace(/^the /, '');
+  if((m = s.match(/^this (character|item|location|card)/))) return {sel: {mode: 'self'}, len: m[0].length};
+  if((m = s.match(/^(that character|that item|that location|that card|them|they|it|him|her|he|she)\b/))) return {sel: {mode: 'ref'}, len: m[0].length};
+  // "up to 2 chosen characters", "another chosen opposing damaged character", "chosen hero character of yours"
+  m = s.match(new RegExp('^(?:up to ' + W + ' )?(another |other )?chosen ((?:[a-z\'\\-]+ )*?)' + TYPE_RE + '(?=$|[ ,.])'));
+  if(m){
+    const sel = {mode: 'chosen', side: 'any', types: typesOf(m[4]), count: num(m[1]) || 1, upTo: !!m[1]};
+    if(m[2]) sel.other = true;
+    statusWords(m[3], sel);
+    const len = m[0].length + trailing(s.slice(m[0].length), sel);
+    return {sel, len};
+  }
+  // "one of your characters" -> gewählte eigene Figur
+  m = s.match(new RegExp('^(?:up to ' + W + ' of |one of )your (other )?((?:[a-z\'\\-]+ )*?)' + TYPE_RE + '(?=$|[ ,.])'));
+  if(m){
+    const sel = {mode: 'chosen', side: 'own', types: typesOf(m[4]), count: num(m[1]) || 1, upTo: !!m[1]};
+    if(m[2]) sel.other = true;
+    statusWords(m[3], sel);
+    return {sel, len: m[0].length + trailing(s.slice(m[0].length), sel)};
+  }
+  // "each opposing character", "all characters", "each of your characters", "your other characters", "opposing characters"
+  m = s.match(new RegExp('^(?:(each|all) (?:of )?)?(your |opposing |the |opponents\' |each opponent\'s )?((?:[a-z\'\\-]+ )*?)' + TYPE_RE + '(?=$|[ ,.])'));
+  if(m && (m[1] || m[2])){
+    const sel = {mode: 'all', side: 'any', types: typesOf(m[4])};
+    if(m[2] && /your/.test(m[2])) sel.side = 'own';
+    if(m[2] && /(opposing|opponent)/.test(m[2])) sel.side = 'opp';
+    statusWords(m[3], sel);
+    return {sel, len: m[0].length + trailing(s.slice(m[0].length), sel)};
+  }
+  return null;
+}
+
+/* ---------------- Dauer ---------------- */
+function parseDur(s){
+  if(/this turn|for the rest of this turn/.test(s)) return 'turn';
+  if(/until the start of your next turn/.test(s)) return 'untilYourNext';
+  if(/at the start of their next turn|at the start of its player's next turn/.test(s)) return 'theirNext';
+  if(/during their next turn|during (?:that player's|its player's|their player's) next turn|during the next turn/.test(s)) return 'theirNext';
+  return 'perm';
+}
+
+/* ---------------- Bedingungen ---------------- */
+function parseCond(c){
+  let m;
+  c = c.trim();
+  if(c === 'during your turn') return {yourTurn: true};
+  if(c === "during an opponent's turn" || c === "during opponents' turns") return {yourTurn: false};
+  if(/^while this character has no damage/.test(c)) return {selfDamaged: false};
+  if(/^while this character has damage|^while this character is damaged/.test(c)) return {selfDamaged: true};
+  if(/^while this character is exerted/.test(c)) return {selfExerted: true};
+  if(/^while this character is at a location/.test(c)) return {selfAtLoc: true};
+  if((m = c.match(/^while you have (\w+) or more (other )?characters in play/))) return {minChars: num(m[1]), other: !!m[2]};
+  if((m = c.match(/^while you have (\w+) or more cards in your hand/))) return {minHand: num(m[1])};
+  if((m = c.match(/^while you have no cards in your hand/))) return {maxHand: 0};
+  if((m = c.match(/^while you have (?:a|an|another) (?:character named )?([a-z0-9'.\- ]+?) (?:character )?in play/))) return {haveNamed: m[1].trim()};
+  if((m = c.match(/^while you have an? (item|location) in play/))) return {haveType: m[1]};
+  if((m = c.match(/^if you have (?:a|an|another) character named ([a-z0-9'.\- ]+?) in play/))) return {haveNamed: m[1].trim()};
+  if((m = c.match(/^if you have (\w+) or more (other )?characters in play/))) return {minChars: num(m[1]), other: !!m[2]};
+  if((m = c.match(/^if you have (\w+) or more cards in your hand/))) return {minHand: num(m[1])};
+  if((m = c.match(/^if an opponent has more cards in their hand than you/))) return {oppMoreHand: true};
+  if((m = c.match(/^if you have no cards in your hand/))) return {maxHand: 0};
+  if((m = c.match(/^if (?:this character|it) has no damage/))) return {selfDamaged: false};
+  if((m = c.match(/^if you've played a song this turn/))) return {playedSong: true};
+  return null;
+}
+
+/* ---------------- Einzelne Effekt-Sätze ---------------- */
+function parseClause(t){
+  let m, s = t.trim().replace(/^and /, '').replace(/^then,? /, '');
+  const step = {};
+  if((m = s.match(/^you may /))){ step.may = true; s = s.slice(m[0].length); }
+  if((m = s.match(/^if you do,? /))){ step.ifPrev = true; s = s.slice(m[0].length); if(/^you may /.test(s)){ step.may = true; s = s.slice(8); } }
+  const ret = o => Object.assign(step, o);
+
+  // Karten ziehen
+  if((m = s.match(new RegExp('^draw ' + W + ' cards?')))) return ret({op: 'draw', n: num(m[1]), who: 'self'});
+  if((m = s.match(new RegExp('^each player draws ' + W + ' cards?')))) return ret({op: 'draw', n: num(m[1]), who: 'each'});
+  if((m = s.match(new RegExp('^each opponent draws ' + W + ' cards?')))) return ret({op: 'draw', n: num(m[1]), who: 'opp'});
+  if((m = s.match(/^draw cards until you have (\w+) cards in your hand/))) return ret({op: 'drawTo', n: num(m[1])});
+  // Abwerfen
+  if((m = s.match(new RegExp('^(?:choose and )?discard ' + W + ' cards?(?: at random)?')))) return ret({op: 'discard', n: num(m[1]), who: 'self', random: /random/.test(m[0])});
+  if((m = s.match(new RegExp('^each opponent chooses and discards ' + W + ' cards?')))) return ret({op: 'discard', n: num(m[1]), who: 'opp'});
+  if((m = s.match(new RegExp('^each player chooses and discards ' + W + ' cards?')))) return ret({op: 'discard', n: num(m[1]), who: 'each'});
+  if((m = s.match(new RegExp('^chosen opponent chooses and discards ' + W + ' cards?')))) return ret({op: 'discard', n: num(m[1]), who: 'opp'});
+  if((m = s.match(/^each opponent discards a card at random/))) return ret({op: 'discard', n: 1, who: 'opp', random: true});
+  if(/^discard your hand/.test(s)) return ret({op: 'discardHand', who: 'self'});
+  if(/^each player discards their hand/.test(s)) return ret({op: 'discardHand', who: 'each'});
+  // Legende
+  if((m = s.match(/^gain (\d+) lore/))) return ret({op: 'gainLore', n: +m[1]});
+  if((m = s.match(/^(?:each|chosen) opponent loses (\d+) lore/))) return ret({op: 'loseLore', n: +m[1], who: 'opp'});
+  // Tintenfass
+  if((m = s.match(/^put the top card of your deck into your inkwell(?: facedown)?( and exerted)?/))) return ret({op: 'inkTop', exerted: !!m[1]});
+  if((m = s.match(/^put this card into your inkwell(?: facedown)?( and exerted)?/))) return ret({op: 'inkSel', sel: {mode: 'self'}, exerted: !!m[1]});
+  // Schaden
+  if((m = s.match(/^deal (\d+) damage to (.+)$/))){ const p = parseSel(m[2]); if(p) return ret({op: 'damage', n: +m[1], sel: p.sel}); }
+  if((m = s.match(new RegExp('^put ' + W + ' damage counters? on (.+)$')))){ const p = parseSel(m[2]); if(p) return ret({op: 'damage', n: num(m[1]), sel: p.sel, counters: true}); }
+  if((m = s.match(/^remove (up to )?(\d+|all) damage from (.+)$/))){ const p = parseSel(m[3]); if(p) return ret({op: 'heal', n: m[2] === 'all' ? 99 : +m[2], sel: p.sel}); }
+  // Verbannen / Zurückgeben / Mischen / Tintenfass
+  if((m = s.match(/^banish (.+)$/))){ const p = parseSel(m[1]); if(p && p.len >= m[1].length - 1) return ret({op: 'banish', sel: p.sel}); }
+  if((m = s.match(/^return (.+?) to (?:their|its|your|his|her|their player's|its player's) (?:player's )?hand/))){ const p = parseSel(m[1]); if(p) return ret({op: 'toHand', sel: p.sel}); }
+  if((m = s.match(/^shuffle (.+?) into (?:their|its|your) (?:player's )?deck/))){ const p = parseSel(m[1]); if(p) return ret({op: 'toDeck', sel: p.sel}); }
+  if((m = s.match(/^put (.+?) into (?:their|its|your) (?:player's )?inkwell(?: facedown)?( and exerted)?/))){ const p = parseSel(m[1]); if(p) return ret({op: 'inkSel', sel: p.sel, exerted: !!m[2]}); }
+  // Aus der Ablage
+  if((m = s.match(/^return (?:an? |up to \w+ )?([a-z' ]*?)(character|action|item|location|song)s? cards?(?: named ([a-z0-9'.\- ]+?))?(?: with cost (\d+) or less)? from your discard to your hand/)))
+    return ret({op: 'fromDiscard', type: m[2], subtype: m[1].trim() || null, name: m[3] || null, maxCost: m[4] ? +m[4] : null, to: 'hand'});
+  if((m = s.match(/^put (?:an? )?([a-z' ]*?)(character|action|item|location|song)? ?cards? from your discard (?:into|on) (?:your inkwell|the top of your deck)/)))
+    return ret({op: 'fromDiscard', type: m[2] || null, subtype: m[1].trim() || null, to: /inkwell/.test(s) ? 'inkwell' : 'deckTop'});
+  // Bereitmachen / Erschöpfen
+  if((m = s.match(/^ready (.+?)(?=$|\. | this turn)/))){ const p = parseSel(m[1]); if(p) return ret({op: 'ready', sel: p.sel}); }
+  if((m = s.match(/^exert (.+)$/))){ const p = parseSel(m[1]); if(p) return ret({op: 'exert', sel: p.sel}); }
+  // Oberste Karten anschauen
+  if((m = s.match(/^look at the top (\w+) cards? of your deck/))) return ret({op: 'lookTop', n: num(m[1])});
+  if((m = s.match(/^(?:you may )?reveal (?:an? |up to \w+ )?([a-z' ]*?)(character|action|item|location|song)? ?cards? and put (?:it|them) (?:into|in) your hand/))) return ret({op: 'lookPick', type: m[2] || null, subtype: m[1].trim() || null, to: 'hand'});
+  if(/^put (?:one|a card) into your hand/.test(s)) return ret({op: 'lookPick', type: null, to: 'hand'});
+  if(/^put (?:the rest|them) on the bottom of your deck/.test(s) || /^put the rest on the (?:top|bottom)/.test(s)) return ret({op: 'lookRest'});
+  if(/^put them back on the top of your deck in any order/.test(s) || /^put (?:them|it) (?:back )?on (?:the )?top of your deck/.test(s)) return ret({op: 'lookRest', top: true});
+  // Subjekt zuerst: "chosen character gets +2 {s} this turn", "they can't quest during their next turn"
+  const p = parseSel(s);
+  if(p){
+    const rest = s.slice(p.len).trim();
+    if((m = rest.match(/^gains? (rush|evasive|ward|bodyguard|support|reckless|alert|challenger \+\d+|resist \+\d+)/))){
+      const k = parseKeyword(m[1]);
+      return ret({op: 'grant', sel: p.sel, kw: k.k, v: k.v, dur: parseDur(rest)});
+    }
+    if((m = rest.match(/^gets? ([+-]\d+) \{(s|w|l)\}(?: and ([+-]\d+) \{(s|w|l)\})?/))){
+      const o = ret({op: 'mod', sel: p.sel, stat: m[2], n: +m[1], dur: parseDur(rest)});
+      if(m[3]) o.also = {stat: m[4], n: +m[3]};
+      return o;
+    }
+    if((m = rest.match(/^can't (quest|challenge|ready)(?: or (quest|challenge|ready))?/))){
+      const what = [m[1], m[2]].filter(Boolean);
+      return ret({op: 'restrict', sel: p.sel, what, dur: parseDur(rest)});
+    }
+    if(/^can challenge ready characters/.test(rest)) return ret({op: 'grant', sel: p.sel, kw: 'challengeReady', v: true, dur: parseDur(rest)});
+    if(/^can't be challenged/.test(rest)) return ret({op: 'grant', sel: p.sel, kw: 'cantBeChallenged', v: true, dur: parseDur(rest)});
+  }
+  return null;
+}
+
+// Teilt einen Effekt-Text in Schritte. Gibt {steps, ok} zurück.
+function parseEffect(text){
+  const t = clean(text).replace(/\.$/, '');
+  const steps = [];
+  let ok = true;
+  const sentences = t.split(/\.\s+/);
+  for(const sent of sentences){
+    let s = sent.trim();
+    if(!s) continue;
+    // "If …, <effekt>" mit Bedingung
+    let cond = null, m;
+    if((m = s.match(/^(if [^,]+), (.+)$/)) && !/^if you do/.test(s)){
+      cond = parseCond(m[1]);
+      if(!cond){ ok = false; steps.push({op: 'manual', text: sent}); continue; }
+      s = m[2];
+    }
+    const parts = s.split(/,? then,? |, and (?=(?:draw|gain|deal|banish|return|ready|exert|each|remove|put|they|you|chosen|this|it)\b)| and (?=(?:draw|gain|each opponent|they|you may|it gains|it gets|this character gets|deal)\b)|; /);
+    for(const part of parts){
+      // "you may draw a card and gain 1 lore" → may vererben
+      const st = parseClause(part);
+      if(st){ if(cond) st.cond = cond; steps.push(st); }
+      else { ok = false; steps.push({op: 'manual', text: part}); }
+    }
+  }
+  // Pronomen auf das vorherige Ziel beziehen
+  return {steps, ok};
+}
+
+/* ---------------- Trigger ---------------- */
+const TRIGGERS = [
+  [/^when you play this (?:character|item|location) and whenever (?:it|this character) quests,? /, ['play', 'quest']],
+  [/^when you play this (?:character|item|location),? /, ['play']],
+  [/^whenever this character quests,? /, ['quest']],
+  [/^whenever this character challenges (?:another character|a character|a damaged character)?,? ?/, ['challenges']],
+  [/^whenever this character is challenged,? /, ['challenged']],
+  [/^whenever this character is challenged and banished,? /, ['banishedInChallenge']],
+  [/^when this character is banished in a challenge,? /, ['banishedInChallenge']],
+  [/^when this character is banished,? /, ['banished']],
+  [/^whenever this character banishes another character in a challenge,? /, ['banishesInChallenge']],
+  [/^at the start of your turn,? /, ['turnStart']],
+  [/^at the end of your turn,? /, ['turnEnd']],
+  [/^at the end of each turn,? /, ['eachTurnEnd']],
+  [/^whenever this character sings a song,? /, ['sings']],
+  [/^whenever you play a song,? /, ['ownPlaySong']],
+  [/^whenever you play an action(?: that isn't a song)?,? /, ['ownPlayAction']],
+  [/^whenever you play an item,? /, ['ownPlayItem']],
+  [/^whenever you play (?:another|a) character,? /, ['ownPlayChar']],
+  [/^whenever you play a floodborn character,? /, ['ownPlayFloodborn']],
+  [/^whenever one of your (?:other )?characters quests,? /, ['ownQuest']],
+  [/^whenever one of your (?:other )?characters is banished(?: in a challenge)?,? /, ['ownBanished']],
+  [/^whenever (?:an opposing character|one of your opponents' characters) is banished(?: in a challenge)?,? /, ['oppBanished']],
+  [/^whenever an opponent plays a character,? /, ['oppPlayChar']],
+  [/^whenever this character is dealt damage,? /, ['damaged']],
+  [/^whenever this character moves to a location,? /, ['moves']],
+  [/^when you play this character on top of another character|^when you shift this character/, null],
+  [/^whenever you put a card into your inkwell,? /, ['ownInk']],
+  [/^whenever a character quests while here,? |^whenever a character quests while at this location,? /, ['questHere']],
+  [/^at the start of your turn, if (?:you have )?a character (?:is )?here,? /, ['turnStartHere']],
+  [/^whenever a character is challenged while here,? /, ['challengedHere']],
+];
+
+/* ---------------- Statische Fähigkeiten ---------------- */
+function parseStatic(text){
+  let t = clean(text).replace(/\.$/, ''), m, cond = null;
+  // Bedingung vorne oder hinten
+  if((m = t.match(/^(during your turn|during an opponent's turn|while [^,]+), (.+)$/))){ cond = parseCond(m[1]); if(!cond) return null; t = m[2]; }
+  if((m = t.match(/^(.+?),? (during your turn|while .+)$/))){ const c = parseCond(m[2]); if(c){ cond = c; t = m[1]; } }
+  const out = {cond};
+  // Kostenreduktion
+  if((m = t.match(/^you pay (\d+) \{i\} less to play ([a-z' ]*?)(characters?|actions?|songs?|items?|locations?|this character|cards?)(?: named ([a-z0-9'.\- ]+))?/)))
+    return Object.assign(out, {costRed: {n: +m[1], what: m[3].replace(/s$/, ''), subtype: m[2].trim() || null, name: m[4] || null, self: m[3] === 'this character'}});
+  if((m = t.match(/^this character can't be challenged/))) return Object.assign(out, {flag: 'cantBeChallenged'});
+  if((m = t.match(/^this character can't (quest|challenge)(?: or (quest|challenge))?/))) return Object.assign(out, {flags: [m[1], m[2]].filter(Boolean).map(x => 'cant' + x[0].toUpperCase() + x.slice(1))});
+  if((m = t.match(/^this character can challenge ready characters/))) return Object.assign(out, {flag: 'challengeReady'});
+  if((m = t.match(/^this character enters play exerted/))) return Object.assign(out, {flag: 'entersExerted'});
+  if((m = t.match(/^this character can't be dealt damage/))) return Object.assign(out, {flag: 'noDamage'});
+  const p = parseSel(t);
+  if(p){
+    const rest = t.slice(p.len).trim();
+    const sel = (p.sel.mode === 'self' || p.sel.mode === 'ref') ? {mode: 'self'} : p.sel;
+    if(sel.mode !== 'self' && sel.mode !== 'all') return null;
+    if((m = rest.match(/^gets? ([+-]\d+) \{(s|w|l)\}(?: and ([+-]\d+) \{(s|w|l)\})?$/))){
+      const mods = [{stat: m[2], n: +m[1]}]; if(m[3]) mods.push({stat: m[4], n: +m[3]});
+      return Object.assign(out, {aura: {sel, mods}});
+    }
+    if((m = rest.match(/^(?:gain|gains|have|has) (rush|evasive|ward|bodyguard|support|reckless|alert|challenger \+\d+|resist \+\d+)$/))){
+      const k = parseKeyword(m[1]);
+      return Object.assign(out, {aura: {sel, kw: k}});
+    }
+    if((m = rest.match(/^can't (quest|challenge)(?: or (quest|challenge))?$/))) return Object.assign(out, {aura: {sel, flags: [m[1], m[2]].filter(Boolean).map(x => 'cant' + x[0].toUpperCase() + x.slice(1))}});
+    if((m = rest.match(/^can't be challenged$/))) return Object.assign(out, {aura: {sel, flags: ['cantBeChallenged']}});
+  }
+  return null;
+}
+
+/* ---------------- Aktivierte Fähigkeiten ---------------- */
+function parseCosts(c){
+  const t = clean(Array.isArray(c) ? c.join(', ') : c);
+  const out = {exert: false, ink: 0, banishSelf: false, discard: 0, ok: true};
+  for(const part of t.split(/,\s*|\s+and\s+/)){
+    const p = part.trim(); let m;
+    if(!p) continue;
+    if(p === '{e}') out.exert = true;
+    else if((m = p.match(/^(\d+) \{i\}$/))) out.ink += +m[1];
+    else if(/^banish this (item|character|location)$/.test(p)) out.banishSelf = true;
+    else if((m = p.match(new RegExp('^(?:choose and )?discard ' + W + ' cards?$')))) out.discard += num(m[1]);
+    else out.ok = false;
+  }
+  return out;
+}
+
+/* ---------------- Gesamte Karte ---------------- */
+function compileAbilities(card){
+  const kw = {};
+  const abil = [];
+  let manualText = [];
+  const raw = card.abilities || [];
+  for(const a of raw){
+    const type = a.type || '';
+    if(type === 'keyword'){
+      const k = parseKeyword(a.fullText || ((a.keyword || '') + ' ' + (a.keywordValue || '')));
+      if(k){ kw[k.k] = k.v; if(k.v && k.v.manual) manualText.push(a.fullText); }
+      else manualText.push(a.fullText || a.keyword);
+      continue;
+    }
+    const effectText = a.effect || stripName(a.fullText || '', a.name);
+    const full = a.fullText || effectText;
+    if(type === 'activated'){
+      let costs = a.costs || a.costsText, eff = effectText;
+      if(!costs){ const m = sym(full).match(/^(.*?)\s[–—-]\s(.*)$/); if(m){ costs = stripName(m[1], a.name); eff = m[2]; } }
+      const cost = parseCosts(costs || '');
+      const e = parseEffect(eff);
+      const ok = cost.ok && e.ok;
+      abil.push({kind: 'activated', name: a.name || '', text: full, cost, steps: e.steps, ok});
+      if(!ok) manualText.push(full);
+      continue;
+    }
+    // Trigger erkennen
+    const ce = clean(effectText);
+    let trig = null, body = ce;
+    for(const [re, tr] of TRIGGERS){
+      const m = ce.match(re);
+      if(m){ trig = tr; body = ce.slice(m[0].length); break; }
+    }
+    if(trig){
+      let cond = null, m;
+      if((m = body.match(/^(if [^,]+), (.+)$/)) && !/^if you do/.test(body)){ cond = parseCond(m[1]); if(cond) body = m[2]; }
+      const e = parseEffect(body);
+      abil.push({kind: 'triggered', name: a.name || '', text: full, on: trig, cond, steps: e.steps, ok: e.ok});
+      if(!e.ok) manualText.push(full);
+      continue;
+    }
+    if(type === 'triggered' || /^(when|whenever|at the)/.test(ce)){
+      abil.push({kind: 'triggered', name: a.name || '', text: full, on: null, steps: [{op: 'manual', text: full}], ok: false});
+      manualText.push(full);
+      continue;
+    }
+    // statisch
+    const st = parseStatic(effectText);
+    if(st){ abil.push(Object.assign({kind: 'static', name: a.name || '', text: full, ok: true}, st)); continue; }
+    abil.push({kind: 'static', name: a.name || '', text: full, ok: false});
+    manualText.push(full);
+  }
+  // Keywords nur aus keywordAbilities (falls abilities fehlen)
+  for(const k of (card.keywordAbilities || [])){
+    const p = parseKeyword(k);
+    if(p && kw[p.k] === undefined) kw[p.k] = p.v;
+  }
+  // Aktionen / Lieder
+  let action = null;
+  if(card.type === 'Action'){
+    const effects = card.effects && card.effects.length ? card.effects : [stripName(card.fullText || '')];
+    const text = effects.join(' ');
+    const e = parseEffect(text);
+    action = {steps: e.steps, ok: e.ok, text};
+    if(!e.ok) manualText.push(text);
+  }
+  return {kw, abil, action, auto: manualText.length === 0, manual: manualText};
+}
+function stripName(full, name){
+  let t = String(full || '');
+  if(name && t.startsWith(name)) t = t.slice(name.length);
+  return t.trim();
+}
+
+G.ABIL = {compileAbilities, parseEffect, parseStatic, parseKeyword, parseSel, parseCosts, parseCond, clean, sym};
+})(typeof window !== 'undefined' ? window : globalThis);

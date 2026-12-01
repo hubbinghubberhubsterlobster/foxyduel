@@ -1,0 +1,17 @@
+{
+  "name": "foxyduel",
+  "productName": "Foxyduel",
+  "version": "1.0.0",
+  "description": "Foxyduel – Lorcana gegen den Bot",
+  "main": "main.js",
+  "author": "Niklas Fuchs",
+  "license": "UNLICENSED",
+  "scripts": { "start": "electron .", "dist": "electron-builder --win portable --publish never" },
+  "devDependencies": { "electron": "^33.0.0", "electron-builder": "^25.1.8" },
+  "build": {
+    "appId": "de.foxyduel.app",
+    "productName": "Foxyduel",
+    "files": ["main.js", "www/**/*"],
+    "win": { "target": "portable", "artifactName": "Foxyduel.exe" }
+  }
+}

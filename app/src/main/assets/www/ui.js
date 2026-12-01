@@ -1,0 +1,617 @@
+'use strict';
+/* =========================================================
+   Foxyduel – Oberfläche
+   ========================================================= */
+const $ = s => document.querySelector(s);
+const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[c]));
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+
+/* ---------- Einstellungen ---------- */
+const SPEEDS = {langsam: 2800, normal: 1700, schnell: 850, sofort: 0};
+const SET = Object.assign({speed: 'normal', step: false, lang: 'de', images: true, myTurnFx: true, deckMe: 'auto', deckBot: 'auto'}, (() => { try { return JSON.parse(localStorage.getItem('fd_settings') || '{}'); } catch(e){ return {}; } })());
+function saveSet(){ localStorage.setItem('fd_settings', JSON.stringify(SET)); }
+
+const ME = 0, OP = 1;
+const UI = {screen: 'home', game: null, decide: null, choice: null, sel: [], mode: null, tool: false, paused: false, skipTurn: false, lastOpp: [], curOpp: [], hot: null, loadMsg: '', loaded: false, error: ''};
+
+/* ---------- Kartennamen & Texte ---------- */
+const D = id => CARDS.defs.get(typeof id === 'object' ? id.id : id);
+const nm = id => { const d = D(id); return d ? (SET.lang === 'de' ? d.fullDe : d.full) : '?'; };
+const shortNm = id => { const d = D(id); return d ? (SET.lang === 'de' ? (d.nameDe || d.name) : d.name) : '?'; };
+const txtOf = d => (SET.lang === 'de' && d.txtDe) ? d.txtDe : d.txt;
+const imgOf = (d, big) => { if(!SET.images) return ''; const de = SET.lang === 'de'; return big ? ((de && d.imgDe) || d.img) : ((de && d.thDe) || d.th); };
+const inkColor = d => { const c = (d.color || '').split(/[-\/]/)[0].trim(); return (INKS[c] || {}).c || '#666'; };
+
+function cardHTML(inst, opt = {}){
+  if(opt.back) return '<div class="card back"></div>';
+  const d = D(inst); if(!d) return '<div class="card"></div>';
+  const g = UI.game, inPlay = g && opt.play;
+  const img = imgOf(d);
+  const cls = ['card'];
+  if(img) cls.push('has-img');
+  if(inPlay && d.type === 'Character' && !inst.dry) cls.push('dry');
+  if(opt.cls) cls.push(opt.cls);
+  let stats = '';
+  if(d.type === 'Character'){
+    const s = inPlay ? g.str(inst) : d.str, w = inPlay ? g.wp(inst) : d.wp, l = inPlay ? g.loreOf(inst) : d.lore;
+    const c = (v, b) => v > b ? 'up' : v < b ? 'dn' : '';
+    stats = `<div class="stt"><span class="${c(s, d.str)}">⚔${s}</span><span class="${c(w, d.wp)}">🛡${w}</span><span class="${c(l, d.lore)}">◊${l}</span></div>`;
+  } else if(d.type === 'Location'){
+    const w = inPlay ? g.wp(inst) : d.wp;
+    stats = `<div class="stt"><span>🛡${w}</span><span>→${d.move ?? 0}</span><span>◊${d.lore || 0}</span></div>`;
+  }
+  const tags = [];
+  if(inPlay){
+    for(const k of ['rush', 'evasive', 'bodyguard', 'ward', 'reckless', 'support']) if(g.has(inst, k) && !d.kw[k]) tags.push(RULES.kwDe(k));
+    if(g.has(inst, 'cantQuest')) tags.push('🚫 Quest');
+    if(g.has(inst, 'cantChallenge')) tags.push('🚫 ⚔');
+    if(inst.under.length) tags.push('▤ ' + inst.under.length);
+  }
+  return `<div class="${cls.join(' ')}" style="--ink:${inkColor(d)}" data-uid="${inst.uid || ''}" data-id="${d.id}">
+    ${img ? `<img src="${esc(img)}" loading="lazy" onerror="this.parentNode.classList.remove('has-img');this.remove()">` : ''}
+    <div class="cf"><div class="cst">${d.cost}</div><div class="nm">${esc(SET.lang === 'de' ? (d.nameDe || d.name) : d.name)}</div><div class="vr">${esc(SET.lang === 'de' ? (d.verDe || d.ver) : d.ver)}</div><div class="tp">${esc(d.type)}${d.sub.includes('song') ? ' · Lied' : ''}${d.auto ? '' : ' ✋'}</div></div>
+    ${stats}${tags.length ? `<div class="tags">${tags.map(t => `<span>${esc(t)}</span>`).join('')}</div>` : ''}
+    ${inPlay && inst.damage ? `<div class="dmg">${inst.damage}</div>` : ''}
+  </div>`;
+}
+function slotHTML(inst, opt = {}){
+  const g = UI.game;
+  let loc = '';
+  if(g && opt.play && inst.loc){ const f = g.find(inst.loc); if(f) loc = `<div class="locmark">📍${esc(shortNm(f.inst))}</div>`; }
+  return `<div class="slot ${opt.play && inst.exerted ? 'ex' : ''}">${cardHTML(inst, opt)}${loc}</div>`;
+}
+
+/* ---------- Toasts & Banner ---------- */
+function toast(t, ms = 2200){
+  const el = document.createElement('div'); el.className = 'toast'; el.textContent = t;
+  $('#toasts').appendChild(el); setTimeout(() => el.remove(), ms);
+  while($('#toasts').children.length > 3) $('#toasts').firstChild.remove();
+}
+async function banner(t, ms = 900){
+  const el = document.createElement('div'); el.className = 'banner'; el.textContent = t; document.body.appendChild(el);
+  await sleep(ms); el.remove();
+}
+
+/* =========================================================
+   Bildschirme
+   ========================================================= */
+function render(){
+  const app = $('#app');
+  if(UI.screen === 'game' && UI.game) return renderGame();
+  const s = {home: homeHTML, decks: decksHTML, deck: deckEditHTML, coverage: coverageHTML, settings: settingsHTML}[UI.screen] || homeHTML;
+  app.innerHTML = s();
+}
+function go(screen, extra){ UI.screen = screen; Object.assign(UI, extra || {}); render(); }
+
+function deckOptions(sel){
+  const decks = DECKS.all();
+  return `<option value="auto" ${sel === 'auto' ? 'selected' : ''}>🎲 Zufallsdeck (2 Farben, automatisch gebaut)</option>` +
+    decks.map(d => `<option value="${d.id}" ${sel === d.id ? 'selected' : ''}>${esc(d.name)} (${DECKS.stats(d).n})</option>`).join('');
+}
+function homeHTML(){
+  const cov = UI.loaded ? CARDS.coverage() : null;
+  let tot = 0, auto = 0; if(cov) for(const k in cov){ tot += cov[k].total; auto += cov[k].auto; }
+  return `<div class="screen">
+    <h1><span class="fx">Foxy</span>duel</h1>
+    <div class="sub">Lorcana gegen den Bot – jeder Gegnerzug Schritt für Schritt.</div>
+    ${UI.error ? `<div class="warn" style="margin-top:12px">${esc(UI.error)}<br><button class="btn sm" style="margin-top:8px" onclick="boot(true)">Erneut laden</button></div>` : ''}
+    ${!UI.loaded && !UI.error ? `<div class="panel" style="margin-top:16px">⏳ ${esc(UI.loadMsg || 'Lade Kartendaten …')}</div>` : ''}
+    ${UI.loaded ? `
+    <div class="panel col" style="margin-top:16px">
+      <label class="f">Dein Deck</label><select onchange="SET.deckMe=this.value;saveSet()">${deckOptions(SET.deckMe)}</select>
+      <label class="f">Deck des Bots</label><select onchange="SET.deckBot=this.value;saveSet()">${deckOptions(SET.deckBot)}</select>
+      <button class="btn pri" style="margin-top:8px;padding:14px" onclick="startGame()">▶ Spiel gegen den Bot</button>
+    </div>
+    <div class="row" style="margin-top:12px">
+      <button class="btn grow" onclick="go('decks')">🃏 Decks</button>
+      <button class="btn grow" onclick="go('settings')">⚙️ Einstellungen</button>
+    </div>
+    <div class="panel" style="margin-top:12px" onclick="go('coverage')">
+      <div class="row"><div class="grow"><b>Automatisierte Karten</b><div class="sub">${auto} von ${tot} Karten laufen komplett automatisch, der Rest mit ✋ Hand-Auflösung</div></div><b>${tot ? Math.round(auto / tot * 100) : 0}%</b></div>
+      <div class="bar" style="margin-top:8px"><i style="width:${tot ? auto / tot * 100 : 0}%"></i></div>
+    </div>
+    <div class="sub" style="margin-top:14px">Kartendaten: LorcanaJSON · Stand ${esc((CARDS.date || '').slice(0, 10))} · <a href="#" style="color:var(--tx2)" onclick="boot(true);return false">aktualisieren</a></div>
+    <div class="sub" style="margin-top:6px">Online-Modus gegeneinander folgt.</div>` : ''}
+  </div>`;
+}
+function decksHTML(){
+  const decks = DECKS.all();
+  return `<div class="screen">
+    <div class="row"><button class="btn sm" onclick="go('home')">‹ Zurück</button><h2 class="grow" style="margin:0">Decks</h2></div>
+    <div class="row" style="margin-top:14px">
+      <button class="btn pri grow" onclick="go('deck',{editId:null})">＋ Deck importieren</button>
+      <button class="btn grow" onclick="genDeck()">🎲 Auto-Deck bauen</button>
+    </div>
+    <div class="panel list" style="margin-top:14px">
+      ${decks.length ? decks.map(d => { const s = DECKS.stats(d); return `<div class="it"><div class="grow"><b>${esc(d.name)}</b><div class="sub">${s.n} Karten · ${s.ink} tintenfähig · ${s.colors.map(c => (INKS[c] || {}).de || c).join('/')}${s.n !== 60 ? ' · ⚠️ nicht 60' : ''}</div></div>
+        <button class="btn sm" onclick="go('deck',{editId:'${d.id}'})">Bearbeiten</button></div>`; }).join('') : '<div class="sub">Noch keine Decks. Importiere eine Liste (z. B. aus Dreamborn, inkdecks oder Foxycana) oder bau ein Auto-Deck.</div>'}
+    </div>
+  </div>`;
+}
+function deckEditHTML(){
+  const d = UI.editId ? DECKS.get(UI.editId) : null;
+  return `<div class="screen">
+    <div class="row"><button class="btn sm" onclick="go('decks')">‹ Zurück</button><h2 class="grow" style="margin:0">${d ? 'Deck bearbeiten' : 'Deck importieren'}</h2></div>
+    <label class="f">Name</label><input id="dname" value="${esc(d ? d.name : '')}" placeholder="z. B. Bernstein/Stahl">
+    <label class="f">Kartenliste (eine Zeile pro Karte: „4 Elsa - Snow Queen“, Deutsch oder Englisch)</label>
+    <textarea id="dtext" placeholder="4 Elsa - Snow Queen&#10;4 Be Prepared&#10;…">${esc(d ? DECKS.toText(d) : '')}</textarea>
+    <div id="dmsg" class="sub" style="margin-top:6px"></div>
+    <div class="row" style="margin-top:12px">
+      <button class="btn pri grow" onclick="saveDeck()">Speichern</button>
+      ${d ? `<button class="btn danger" onclick="if(confirmBox('Deck löschen?')){DECKS.remove('${d.id}');go('decks')}">Löschen</button>` : ''}
+    </div>
+  </div>`;
+}
+function confirmBox(t){ return window.confirm(t); }
+function saveDeck(){
+  const text = $('#dtext').value, name = $('#dname').value.trim() || 'Mein Deck';
+  const r = DECKS.parse(text);
+  if(!r.cards.length){ $('#dmsg').innerHTML = '⚠️ Keine Karten erkannt.'; return; }
+  DECKS.add({id: UI.editId || undefined, name, cards: r.cards});
+  if(r.unknown.length){ $('#dmsg').innerHTML = '⚠️ Gespeichert, aber nicht gefunden: ' + esc(r.unknown.join(', ')); UI.editId = DECKS.all().slice(-1)[0].id; return; }
+  go('decks');
+}
+function genDeck(){ const d = DECKS.generate(); DECKS.add(d); toast('Deck „' + d.name + '“ erstellt'); render(); }
+function coverageHTML(){
+  const cov = CARDS.coverage();
+  const sets = Object.keys(cov).sort((a, b) => (+a || 99) - (+b || 99) || a.localeCompare(b));
+  return `<div class="screen">
+    <div class="row"><button class="btn sm" onclick="go('home')">‹ Zurück</button><h2 class="grow" style="margin:0">Kartenabdeckung</h2></div>
+    <p class="sub">✋ = Fähigkeit wird nicht automatisch erkannt. Im Spiel erscheint dann der Kartentext und du setzt den Effekt mit dem Werkzeugkasten 🔧 um. Der Bot überspringt solche Effekte (steht im Protokoll). Die Liste schrumpft mit jedem Update.</p>
+    ${sets.map(s => { const c = cov[s]; const name = (CARDS.sets[s] && CARDS.sets[s].name) || ('Set ' + s); return `<details class="panel" style="margin-top:8px"><summary class="row"><b class="grow">${esc(name)}</b><span>${c.auto}/${c.total}</span></summary>
+      <div class="bar" style="margin:8px 0"><i style="width:${c.auto / c.total * 100}%"></i></div>
+      ${c.missing.map(d => `<div style="padding:6px 0;border-bottom:1px solid var(--line)"><b>${esc(d.full)}</b><div class="sub">${esc(d.manual.join(' · '))}</div></div>`).join('')}
+    </details>`; }).join('')}
+  </div>`;
+}
+function settingsHTML(){
+  const seg = (key, opts) => `<div class="seg">${opts.map(([v, l]) => `<button class="${SET[key] === v ? 'on' : ''}" onclick="SET.${key}='${v}';saveSet();render()">${l}</button>`).join('')}</div>`;
+  const tg = (key, l, s) => `<div class="toggle"><div><b>${l}</b>${s ? `<div class="sub">${s}</div>` : ''}</div><button class="sw ${SET[key] ? 'on' : ''}" onclick="SET.${key}=!SET.${key};saveSet();render()"></button></div>`;
+  return `<div class="screen">
+    <div class="row"><button class="btn sm" onclick="go('home')">‹ Zurück</button><h2 class="grow" style="margin:0">Einstellungen</h2></div>
+    <div class="panel" style="margin-top:14px">
+      <b>Tempo der Gegnerzüge</b><div class="sub" style="margin-bottom:8px">Wie lange jede Aktion des Bots groß angezeigt wird</div>
+      ${seg('speed', [['langsam', 'Langsam'], ['normal', 'Normal'], ['schnell', 'Schnell'], ['sofort', 'Sofort']])}
+      ${tg('step', 'Schritt-für-Schritt', 'Jede Gegneraktion wartet, bis du auf „Weiter“ tippst')}
+      ${tg('myTurnFx', 'Eigene Aktionen kurz einblenden', 'Kleine Hinweise auch bei deinen eigenen Zügen')}
+    </div>
+    <div class="panel" style="margin-top:12px">
+      <b>Kartensprache</b>${seg('lang', [['de', 'Deutsch'], ['en', 'Englisch']])}
+      ${tg('images', 'Kartenbilder anzeigen', 'Aus = schlichte Kartenrahmen (spart Daten)')}
+    </div>
+  </div>`;
+}
+
+/* =========================================================
+   Spiel
+   ========================================================= */
+function buildDeck(sel){
+  if(sel !== 'auto'){ const d = DECKS.get(sel); if(d && DECKS.stats(d).n) return DECKS.ids(d); }
+  return DECKS.ids(DECKS.generate());
+}
+const Human = {
+  isBot: false,
+  decide(g, p){ return new Promise(res => { UI.decide = res; UI.mode = null; UI.sel = []; renderGame(); }); },
+  choose(req, g){
+    return new Promise(res => {
+      UI.choice = {req, res}; UI.sel = [];
+      if(req.kind === 'target' || req.kind === 'manual') renderGame();
+      else showChoice();
+    });
+  }
+};
+async function startGame(){
+  const bot = new BOT.Bot();
+  UI.lastOpp = []; UI.curOpp = []; UI.tool = false; UI.mode = null; UI.decide = null; UI.choice = null; UI.skipTurn = false;
+  const g = new RULES.Game({defs: CARDS.defs, decks: [buildDeck(SET.deckMe), buildDeck(SET.deckBot)], names: ['Du', 'Bot'], seed: Date.now() & 0xffffffff, ctrl: [Human, bot], hooks: {onEvent}});
+  UI.game = g; UI.screen = 'game';
+  renderGame();
+  try { await g.start(); }
+  catch(e){ console.error(e); toast('Fehler: ' + e.message, 6000); }
+}
+
+/* ---------- Ereignis-Texte ---------- */
+function evText(ev){
+  const g = UI.game, who = ev.p === ME ? 'Du' : 'Gegner', n = id => '„' + nm(id) + '“';
+  switch(ev.t){
+    case 'start': return (ev.first === ME ? 'Du beginnst.' : 'Der Bot beginnt.');
+    case 'mulligan': return who + (ev.p === ME ? ' tauschst ' : ' tauscht ') + ev.n + ' Karte(n).';
+    case 'turnStart': return ev.p === ME ? 'Dein Zug beginnt.' : 'Zug des Gegners beginnt.';
+    case 'turnEnd': return ev.p === ME ? 'Du beendest deinen Zug.' : 'Gegner beendet seinen Zug.';
+    case 'draw': return ev.p === ME ? 'Du ziehst ' + n(ev.id) + '.' : 'Gegner zieht eine Karte.';
+    case 'drawFail': return who + ' kann nicht ziehen – Deck leer.';
+    case 'ink': return ev.p === ME ? 'Du legst ' + n(ev.id) + ' ins Tintenfass.' : 'Gegner legt eine Karte ins Tintenfass.';
+    case 'inkEffect': return n(ev.id) + ' wandert ins Tintenfass.';
+    case 'play': return who + (ev.p === ME ? ' spielst ' : ' spielt ') + n(ev.id) + (ev.sung ? ' (gesungen von ' + ev.sung.map(u => n(g.find(u).inst.id)).join(', ') + ')' : ' für ' + D(ev.id).cost + ' Tinte') + '.';
+    case 'shift': return who + (ev.p === ME ? ' spielst ' : ' spielt ') + n(ev.id) + ' per Gestaltwandel auf ' + n(ev.ontoId) + '.';
+    case 'quest': return n(ev.id) + ' questet: +' + ev.lore + ' Legende.';
+    case 'lore': return who + (ev.p === ME ? ' hast ' : ' hat ') + 'jetzt ' + ev.total + ' Legende (+' + ev.n + ').';
+    case 'loreLoss': return who + (ev.p === ME ? ' verlierst ' : ' verliert ') + ev.n + ' Legende (jetzt ' + ev.total + ').';
+    case 'challenge': return n(ev.id) + ' fordert ' + n(ev.targetId) + ' heraus.';
+    case 'clash': return n(ev.id) + ' macht ' + ev.dealt + ' Schaden, erhält ' + ev.taken + ' Schaden.';
+    case 'damage': return n(ev.id) + ' erhält ' + ev.n + ' Schaden.';
+    case 'heal': return n(ev.id) + ': ' + ev.n + ' Schaden entfernt.';
+    case 'banish': return n(ev.id) + ' wird verbannt.';
+    case 'trigger': return n(ev.id) + ' löst aus' + (ev.name ? ': ' + ev.name : '') + '.';
+    case 'activate': return n(ev.id) + ' nutzt ' + (ev.name || 'eine Fähigkeit') + '.';
+    case 'buff': return n(ev.id) + ': ' + ev.text + '.';
+    case 'ready': return n(ev.id) + ' wird bereitgemacht.';
+    case 'exert': return n(ev.id) + ' wird erschöpft' + (ev.why ? ' (' + ev.why + ')' : '') + '.';
+    case 'toHand': return n(ev.id) + ' geht zurück auf die Hand.';
+    case 'toDeck': return n(ev.id) + ' wird ins Deck gemischt.';
+    case 'discard': return who + (ev.p === ME ? ' wirfst ' : ' wirft ') + n(ev.id) + ' ab.';
+    case 'reveal': return who + (ev.p === ME ? ' nimmst ' : ' nimmt ') + n(ev.id) + (ev.from ? ' aus der ' + ev.from : '') + ' → ' + ev.to + '.';
+    case 'look': return who + (ev.p === ME ? ' schaust ' : ' schaut ') + 'die obersten ' + ev.n + ' Karten an.';
+    case 'move': return n(ev.id) + ' bewegt sich zu ' + n(ev.locId) + '.';
+    case 'boost': return n(ev.id) + ': Boost (Karte darunter gelegt).';
+    case 'manual': return (ev.p === ME ? '✋ Von Hand auflösen: ' : '✋ Nicht automatisiert, übersprungen: ') + ev.text;
+    case 'manualEdit': return '🔧 Korrektur: ' + ev.op + (ev.id ? ' an ' + n(ev.id) : '') + '.';
+    case 'note': return ev.text;
+    case 'illegal': return 'Ungültige Aktion.';
+    case 'over': return ev.winner === ME ? '🏆 Du gewinnst! (' + ev.reason + ')' : '🦊 Der Bot gewinnt. (' + ev.reason + ')';
+  }
+  return ev.t;
+}
+const ICON = {play: '🃏', shift: '🔁', quest: '◊', lore: '◊', loreLoss: '↓', challenge: '⚔', clash: '💥', damage: '💥', banish: '☠', trigger: '⚡', activate: '⚙', buff: '✨', ready: '↺', exert: '↷', toHand: '✋', ink: '💧', inkEffect: '💧', draw: '＋', discard: '🗑', manual: '✋', turnStart: '▶', turnEnd: '■', heal: '❤', move: '📍', reveal: '👁', look: '👁', over: '🏁', note: 'ℹ'};
+
+/* ---------- Ereignis-Hook: hier entsteht die langsame Gegnerwiedergabe ---------- */
+const MINOR = new Set(['draw', 'lore', 'turnEnd', 'mulligan', 'start', 'look', 'manualEdit', 'illegal']);
+async function onEvent(ev, g){
+  if(g !== UI.game) return;
+  if(ev.t === 'turnStart'){
+    if(ev.p === OP){ UI.curOpp = []; UI.skipTurn = false; }
+    else if(UI.curOpp.length) UI.lastOpp = UI.curOpp.slice();
+  }
+  if(g.active === OP || ev.p === OP) UI.curOpp.push(ev);
+  UI.hot = ev.uid || null;
+  renderGame();
+  if(ev.t === 'turnStart'){ await banner(ev.p === ME ? 'Dein Zug' : 'Zug des Gegners', SPEEDS[SET.speed] ? 1000 : 500); return; }
+  if(ev.t === 'over'){ showGameOver(ev); return; }
+  const oppAction = g.active === OP || (ev.p === OP && ['trigger', 'activate', 'manual'].includes(ev.t));
+  if(oppAction){
+    if(MINOR.has(ev.t) || UI.skipTurn || (SPEEDS[SET.speed] === 0 && !SET.step)){ toast((ICON[ev.t] || '•') + ' ' + evText(ev), 1500); return; }
+    await spotlight(ev);
+  } else if(SET.myTurnFx && !MINOR.has(ev.t)) toast((ICON[ev.t] || '•') + ' ' + evText(ev), 1600);
+}
+
+function bigCard(id, extra = ''){
+  const inst = {uid: 0, id, under: []};
+  return `<div class="big">${cardHTML(inst)}${extra}</div>`;
+}
+function spotContent(ev){
+  const who = `<div class="who ${ev.p === ME ? 'me' : ''}">${ev.p === ME ? 'Du' : 'Gegner'}</div>`;
+  const d = ev.id ? D(ev.id) : null;
+  let cards = '', det = '';
+  switch(ev.t){
+    case 'challenge': cards = bigCard(ev.id) + '<div class="vs">⚔</div>' + bigCard(ev.targetId); break;
+    case 'clash': cards = bigCard(ev.id, ev.taken ? `<div class="num">-${ev.taken}</div>` : '') + '<div class="vs">💥</div>' + bigCard(ev.targetId, ev.dealt ? `<div class="num">-${ev.dealt}</div>` : ''); break;
+    case 'quest': cards = bigCard(ev.id, `<div class="num lore">+${ev.lore}◊</div>`); break;
+    case 'damage': cards = bigCard(ev.id, `<div class="num">-${ev.n}</div>`); break;
+    case 'heal': cards = bigCard(ev.id, `<div class="num ok">+${ev.n}</div>`); break;
+    case 'loreLoss': if(ev.id) cards = bigCard(ev.id); break;
+    case 'shift': cards = bigCard(ev.ontoId) + '<div class="vs">➜</div>' + bigCard(ev.id); break;
+    case 'trigger': case 'activate': cards = bigCard(ev.id); det = abilityText(d, ev.name) || ev.text; break;
+    case 'manual': if(ev.id) cards = bigCard(ev.id); det = 'Dieser Effekt ist noch nicht automatisiert. Der Bot überspringt ihn.\n' + (ev.full || ev.text); break;
+    case 'ink': cards = ev.p === ME ? bigCard(ev.id) : '<div class="big"><div class="card back"></div></div>'; break;
+    case 'play': cards = bigCard(ev.id); if(d && d.type === 'Action') det = txtOf(d); break;
+    default: if(ev.id) cards = bigCard(ev.id);
+  }
+  return `${who}<div class="cards">${cards}</div><div class="cap">${esc(evText(ev))}</div>${det ? `<div class="det">${esc(det)}</div>` : ''}`;
+}
+function abilityText(d, name){
+  if(!d) return '';
+  const t = txtOf(d) || '';
+  if(name){ const i = t.toUpperCase().indexOf(String(name).toUpperCase()); if(i >= 0 && SET.lang !== 'de') return t.slice(i).split('\n')[0]; }
+  return t;
+}
+let spotNext = null;
+function spotlight(ev){
+  return new Promise(async res => {
+    const el = $('#spot');
+    const ms = SPEEDS[SET.speed] * (['buff', 'exert', 'ready', 'toHand', 'inkEffect', 'reveal', 'discard', 'loreLoss', 'ink'].includes(ev.t) ? 0.6 : 1) * (['trigger', 'manual', 'activate'].includes(ev.t) || (ev.t === 'play' && D(ev.id) && D(ev.id).type === 'Action') ? 1.6 : 1);
+    el.className = '';
+    el.innerHTML = spotContent(ev) + `<div class="prog"><i></i></div><div class="ctl">
+      <button class="btn sm" id="spPause">${UI.paused || SET.step ? '▶ Weiter' : '⏸ Pause'}</button>
+      <button class="btn sm" id="spNext">Weiter ›</button>
+      <button class="btn sm ghost" id="spSkip">⏭ Rest des Zuges</button></div>`;
+    let done = false;
+    const finish = () => { if(done) return; done = true; spotNext = null; el.className = 'hidden'; el.innerHTML = ''; res(); };
+    spotNext = finish;
+    $('#spNext').onclick = finish;
+    $('#spSkip').onclick = () => { UI.skipTurn = true; finish(); };
+    el.onclick = e => { if(e.target === el) finish(); };
+    const prog = el.querySelector('.prog i');
+    const wait = SET.step || UI.paused;
+    $('#spPause').onclick = () => {
+      if(UI.paused || SET.step){ UI.paused = false; finish(); }
+      else { UI.paused = true; prog.style.transition = 'none'; prog.style.width = '0'; $('#spPause').textContent = '▶ Weiter'; }
+    };
+    if(wait){ prog.parentNode.style.display = 'none'; return; }
+    requestAnimationFrame(() => { prog.style.transition = 'width ' + ms + 'ms linear'; prog.style.width = '100%'; });
+    const t0 = Date.now();
+    while(!done && Date.now() - t0 < ms){ await sleep(50); if(UI.paused) return; }
+    finish();
+  });
+}
+async function replayLast(){
+  const evs = UI.lastOpp.filter(e => !MINOR.has(e.t) && e.t !== 'turnStart');
+  if(!evs.length){ toast('Noch kein Gegnerzug zum Wiederholen.'); return; }
+  const keep = UI.skipTurn; UI.skipTurn = false;
+  for(const ev of evs){ await spotlight(ev); if(UI.skipTurn) break; }
+  UI.skipTurn = keep;
+}
+
+/* ---------- Spielfeld zeichnen ---------- */
+function renderGame(){
+  const g = UI.game; if(!g || UI.screen !== 'game') return;
+  const me = g.players[ME], op = g.players[OP];
+  const myTurn = g.active === ME && !!UI.decide;
+  const legal = myTurn ? g.legal(ME) : [];
+  const canUid = new Set(legal.filter(a => a.type !== 'end').map(a => a.uid));
+  const ch = UI.choice && UI.choice.req;
+  const targetOpts = ch && ch.kind === 'target' ? new Set(ch.options) : (UI.mode ? new Set(UI.mode.targets) : null);
+  const deco = (inst, zone) => {
+    const c = [];
+    if(targetOpts){ if(targetOpts.has(inst.uid)) c.push(UI.sel.includes(inst.uid) ? 'sel' : 'tgt'); else if(zone === 'play') c.push('dim'); }
+    else if(myTurn && canUid.has(inst.uid) && inst.owner === ME) c.push('can');
+    if(UI.mode && UI.mode.uid === inst.uid) c.push('sel');
+    if(UI.hot === inst.uid && g.active === OP) c.push('hot');
+    return c.join(' ');
+  };
+  const zone = (P, filter) => { const list = P.play.filter(filter); return list.length ? list.map(c => slotHTML(c, {play: true, cls: deco(c, 'play')})).join('') : '<span class="empty">—</span>'; };
+  const isChar = c => g.isType(c, 'character');
+  const notChar = c => !g.isType(c, 'character');
+  const loreBar = P => `<div class="lorebar"><div class="bar"><i style="width:${Math.min(100, P.lore / RULES.WIN_LORE * 100)}%;background:var(--lore)"></i></div></div>`;
+  const inkTxt = P => `💧${P.inkwell.filter(c => !c.exerted).length}/${P.inkwell.length}`;
+  let prompt = '';
+  if(ch && ch.kind === 'target') prompt = `<div class="prompt"><span class="grow">🎯 ${esc(ch.prompt)} ${ch.max > 1 ? `(${UI.sel.length}/${ch.max})` : ''}</span>
+      ${ch.max > 1 || ch.intent === 'sing' ? `<button class="btn sm pri" onclick="confirmTargets()">OK</button>` : ''}${ch.min === 0 ? `<button class="btn sm" onclick="UI.sel=[];confirmTargets()">Keins</button>` : ''}</div>`;
+  else if(ch && ch.kind === 'manual') prompt = `<div class="prompt"><span class="grow">✋ Effekt von Hand ausführen (🔧 Werkzeug ist an)</span><button class="btn sm pri" onclick="manualDone()">Erledigt</button></div>`;
+  else if(UI.mode) prompt = `<div class="prompt"><span class="grow">🎯 ${esc(UI.mode.prompt)}</span><button class="btn sm" onclick="UI.mode=null;renderGame()">Abbrechen</button></div>`;
+  const last = g.log.length ? g.log[g.log.length - 1] : null;
+  $('#app').innerHTML = `<div class="game">
+    <div class="ptop"><span class="who">🤖 Bot</span><span class="lore">${op.lore}◊</span>${loreBar(op)}<span class="pill">✋${op.hand.length}</span><span class="pill">${inkTxt(op)}</span><span class="pill">🂠${op.deck.length}</span><span class="pill" onclick="showPile(${OP})">🗑${op.discard.length}</span></div>
+    <div class="field">
+      <div class="zone small">${zone(op, notChar)}</div>
+      <div class="zone">${zone(op, isChar)}</div>
+      <div class="mid">
+        <span class="turn ${g.active === ME ? 'me' : 'op'}">${g.over ? 'Ende' : g.active === ME ? 'Dein Zug' : 'Gegner'} · ${Math.ceil(g.turn / 2) || 1}</span>
+        <span class="tick" onclick="showLog()">${last ? (ICON[last.t] || '•') + ' ' + esc(evText(last)) : ''}</span>
+        <button class="iconbtn" onclick="replayLast()" title="Letzten Gegnerzug wiederholen">↺</button>
+        <button class="iconbtn" onclick="showLog()" title="Protokoll">📜</button>
+        <button class="iconbtn ${UI.tool ? 'on' : ''}" onclick="UI.tool=!UI.tool;renderGame()" title="Werkzeugkasten">🔧</button>
+        <button class="iconbtn" onclick="gameMenu()">☰</button>
+      </div>
+      <div class="zone">${zone(me, isChar)}</div>
+      <div class="zone small">${zone(me, notChar)}</div>
+    </div>
+    ${prompt}
+    <div class="pbot"><span class="who">🦊 Du</span><span class="lore">${me.lore}◊</span>${loreBar(me)}<span class="pill">${inkTxt(me)}</span><span class="pill">🂠${me.deck.length}</span><span class="pill" onclick="showPile(${ME})">🗑${me.discard.length}</span></div>
+    <div class="hand">${me.hand.map(c => slotHTML(c, {cls: deco(c, 'hand')})).join('') || '<span class="empty sub">Keine Handkarten</span>'}</div>
+    <div class="actions">
+      <button class="btn pri" ${myTurn && !UI.mode ? '' : 'disabled'} onclick="endTurn()">Zug beenden</button>
+    </div>
+  </div>
+  ${UI.tool ? toolHTML() : ''}`;
+  for(const el of document.querySelectorAll('#app .card[data-uid]')) el.onclick = () => onCardClick(+el.dataset.uid);
+}
+function toolHTML(){
+  return `<div class="tool"><b style="font-size:12px">🔧 Werkzeug</b>
+    <button class="btn sm" onclick="tool('draw')">Karte ziehen</button>
+    <button class="btn sm" onclick="tool('lore+')">Legende +1</button>
+    <button class="btn sm" onclick="tool('lore-')">Legende −1</button>
+    <button class="btn sm" onclick="tool('oppLore-')">Gegner −1 ◊</button>
+    <div class="sub" style="font-size:11px;max-width:120px">Tippe eine Karte für Schaden, Verbannen usw.</div></div>`;
+}
+async function tool(op, uid, n){ await UI.game.manualEdit(ME, op, uid, n); closeOverlay(); renderGame(); }
+
+/* ---------- Klicks ---------- */
+function onCardClick(uid){
+  const g = UI.game, f = g.find(uid); if(!f) return;
+  const inst = f.inst;
+  const ch = UI.choice && UI.choice.req;
+  if(ch && ch.kind === 'target' && ch.options.includes(uid)){
+    const i = UI.sel.indexOf(uid);
+    if(i >= 0) UI.sel.splice(i, 1); else { if(UI.sel.length >= ch.max) UI.sel.shift(); UI.sel.push(uid); }
+    if(ch.max === 1 && ch.intent !== 'sing') return confirmTargets();
+    return renderGame();
+  }
+  if(UI.mode && UI.mode.targets.includes(uid)){ const m = UI.mode; UI.mode = null; return m.done(uid); }
+  if(UI.tool && (f.zone === 'play' || f.zone === 'hand')) return toolMenu(inst, f.zone);
+  if(UI.decide && inst.owner === ME && (f.zone === 'hand' || f.zone === 'play')) return actionMenu(inst);
+  showDetail(inst);
+}
+function confirmTargets(){
+  const ch = UI.choice; if(!ch) return;
+  const r = ch.req;
+  if(UI.sel.length < r.min){ toast('Bitte ' + r.min + ' wählen.'); return; }
+  UI.choice = null; const sel = UI.sel.slice(); UI.sel = []; ch.res(sel);
+}
+function manualDone(){ const ch = UI.choice; if(!ch) return; UI.choice = null; UI.tool = false; ch.res(true); renderGame(); }
+function decideWith(a){ const r = UI.decide; if(!r) return; UI.decide = null; UI.mode = null; closeOverlay(); r(a); }
+function endTurn(){
+  const g = UI.game;
+  const left = g.legal(ME).filter(a => a.type === 'quest');
+  if(left.length && !UI.confirmEnd){ UI.confirmEnd = true; toast(left.length + ' Figur(en) könnten noch questen. Nochmal tippen zum Beenden.', 2500); setTimeout(() => UI.confirmEnd = false, 2600); return; }
+  UI.confirmEnd = false;
+  decideWith({type: 'end'});
+}
+
+function actionMenu(inst){
+  const g = UI.game, d = D(inst);
+  const L = g.legal(ME).filter(a => a.uid === inst.uid);
+  const btn = (label, fn) => ({label, fn});
+  const items = [];
+  const once = t => L.find(a => a.type === t);
+  if(once('play')) items.push(btn(`🃏 Ausspielen (${once('play').cost} Tinte)`, () => decideWith(once('play'))));
+  const sh = L.filter(a => a.type === 'shift');
+  if(sh.length) items.push(btn(`🔁 Gestaltwandel (${sh[0].cost} Tinte)`, () => sh.length === 1 ? decideWith(sh[0]) : pickMode('Auf welche Figur?', sh.map(a => a.onto), u => decideWith(sh.find(a => a.onto === u)), inst)));
+  const sg = L.filter(a => a.type === 'sing');
+  if(sg.length) items.push(btn('🎵 Singen (ohne Tinte)', () => sg.length === 1 ? decideWith(sg[0]) : pickMode('Wer singt?', sg.map(a => a.singers[0]), u => decideWith(sg.find(a => a.singers[0] === u)), inst)));
+  if(once('singTogether')) items.push(btn('🎶 Gemeinsam singen', () => decideWith(once('singTogether'))));
+  if(once('ink')) items.push(btn('💧 Ins Tintenfass legen', () => decideWith(once('ink'))));
+  if(once('quest')) items.push(btn(`◊ Questen (+${g.loreOf(inst)} Legende)`, () => decideWith(once('quest'))));
+  const chs = L.filter(a => a.type === 'challenge');
+  if(chs.length) items.push(btn('⚔ Herausfordern …', () => pickMode('Wen herausfordern?', chs.map(a => a.target), u => decideWith(chs.find(a => a.target === u)), inst, true)));
+  const mv = L.filter(a => a.type === 'move');
+  if(mv.length) items.push(btn('📍 Zu Ort bewegen …', () => pickMode('Zu welchem Ort?', mv.map(a => a.loc), u => decideWith(mv.find(a => a.loc === u)), inst)));
+  for(const a of L.filter(a => a.type === 'activate')){ const ab = d.abil[a.idx]; items.push(btn(`⚙ ${ab.name || 'Fähigkeit'}${a.cost ? ' (' + a.cost + ' Tinte)' : ''}${ab.ok ? '' : ' ✋'}`, () => decideWith(a))); }
+  if(once('boost')) items.push(btn(`▤ Boost (${once('boost').cost} Tinte)`, () => decideWith(once('boost'))));
+  if(!items.length) return showDetail(inst);
+  openOverlay(`<div class="sheet"><div class="row" style="align-items:flex-start"><div style="--cw:76px;--ch:106px;position:relative;width:76px;height:106px;flex:none">${cardHTML(inst, {play: g.zoneOf(inst) === 'play'})}</div>
+    <div class="grow"><h3>${esc(nm(inst))}</h3><div class="sub" style="white-space:pre-wrap">${esc(txtOf(d))}</div></div></div>
+    <div class="acts">${items.map((it, i) => `<button class="btn" data-i="${i}">${esc(it.label)}</button>`).join('')}
+    <button class="btn ghost" data-d="1">ℹ️ Details</button><button class="btn ghost" onclick="closeOverlay()">Abbrechen</button></div></div>`);
+  for(const b of document.querySelectorAll('#overlay [data-i]')) b.onclick = () => { closeOverlay(); items[+b.dataset.i].fn(); };
+  $('#overlay [data-d]').onclick = () => showDetail(inst);
+}
+function pickMode(prompt, targets, done, inst, preview){
+  UI.mode = {prompt, targets, done, uid: inst.uid};
+  renderGame();
+  if(preview) toast('Tipp auf ein leuchtendes Ziel.', 1600);
+}
+function toolMenu(inst, zone){
+  const u = inst.uid;
+  openOverlay(`<div class="sheet"><h3>🔧 ${esc(nm(inst))}</h3><div class="acts">
+    ${zone === 'play' ? `<div class="row"><button class="btn grow" onclick="tool('damage+',${u})">Schaden +1</button><button class="btn grow" onclick="tool('damage-',${u})">Schaden −1</button></div>
+    <div class="row"><button class="btn grow" onclick="tool('exert',${u})">Erschöpfen</button><button class="btn grow" onclick="tool('ready',${u})">Bereitmachen</button></div>
+    <button class="btn" onclick="tool('banish',${u})">☠ Verbannen</button>
+    <button class="btn" onclick="tool('toHand',${u})">✋ Auf die Hand</button>` : `<button class="btn" onclick="tool('discardCard',${u})">🗑 Abwerfen</button>`}
+    <button class="btn ghost" onclick="closeOverlay()">Schließen</button></div></div>`);
+}
+
+/* ---------- Details, Stapel, Protokoll ---------- */
+function showDetail(inst){
+  const g = UI.game, d = D(inst), inPlay = g && g.zoneOf(inst) === 'play';
+  const img = imgOf(d, true);
+  const kws = Object.entries(d.kw).map(([k, v]) => RULES.kwDe(k, typeof v === 'number' ? v : (k === 'shift' && v.cost != null ? v.cost : undefined)));
+  let state = '';
+  if(inPlay && d.type !== 'Action'){
+    state = `<div class="kwl">${d.type === 'Character' ? `<span class="pill">⚔ ${g.str(inst)}</span><span class="pill">🛡 ${g.wp(inst)}</span><span class="pill">◊ ${g.loreOf(inst)}</span>` : ''}${inst.damage ? `<span class="pill" style="background:var(--bad)">Schaden ${inst.damage}</span>` : ''}${inst.exerted ? '<span class="pill">erschöpft</span>' : ''}${!inst.dry && d.type === 'Character' ? '<span class="pill">frisch ausgespielt</span>' : ''}</div>`;
+  }
+  openOverlay(`<div class="sheet"><div class="detail">${img ? `<img src="${esc(img)}" onerror="this.remove()">` : ''}
+    <div class="txt"><h3>${esc(nm(inst))}</h3><div class="sub">${esc(d.type)} · ${d.cost} Tinte${d.ink ? ' · tintenfähig' : ''} · ${esc((d.subRaw || []).join(' · '))}</div>
+    ${state}${kws.length ? `<div class="kwl">${kws.map(k => `<span class="pill">${esc(k)}</span>`).join('')}</div>` : ''}
+    <p>${esc(txtOf(d))}</p>
+    ${d.auto ? '' : `<div class="warn">✋ Nicht vollständig automatisiert:<br>${esc(d.manual.join(' · '))}</div>`}</div></div>
+    <div class="acts"><button class="btn" onclick="closeOverlay()">Schließen</button></div></div>`);
+}
+function showPile(p){
+  const P = UI.game.players[p];
+  openOverlay(`<div class="sheet"><h3>Ablage ${p === ME ? '(du)' : '(Gegner)'} – ${P.discard.length}</h3>
+    <div class="cardgrid">${P.discard.slice().reverse().map(c => slotHTML(c)).join('') || '<span class="sub">leer</span>'}</div>
+    <div class="acts"><button class="btn" onclick="closeOverlay()">Schließen</button></div></div>`);
+  bindOverlayCards();
+}
+function showLog(){
+  const g = UI.game;
+  let html = '', t = -1;
+  for(const ev of g.log.slice().reverse()){
+    if(['draw'].includes(ev.t) && ev.p === OP) continue;
+    if(ev.turn !== t){ t = ev.turn; html += `<div class="t">Zug ${Math.ceil(t / 2) || 0} · ${t % 2 === (g.first === ME ? 1 : 0) ? 'du' : 'Gegner'}</div>`; }
+    html += `<div class="e ${ev.p === ME ? 'me' : ev.p === OP ? 'op' : ''}" ${ev.id ? `data-id="${ev.id}"` : ''}><span class="ic">${ICON[ev.t] || '•'}</span><span>${esc(evText(ev))}</span></div>`;
+  }
+  openOverlay(`<div class="sheet"><div class="row"><h3 class="grow">📜 Spielprotokoll</h3><button class="btn sm" onclick="closeOverlay();replayLast()">↺ Letzten Gegnerzug zeigen</button></div><div class="log">${html}</div>
+    <div class="acts"><button class="btn" onclick="closeOverlay()">Schließen</button></div></div>`);
+  for(const e of document.querySelectorAll('#overlay .e[data-id]')) e.onclick = () => showDetail({id: +e.dataset.id || e.dataset.id, uid: 0, under: []});
+}
+function gameMenu(){
+  openOverlay(`<div class="sheet"><h3>Menü</h3><div class="acts">
+    <div class="sub">Tempo der Gegnerzüge</div>
+    <div class="seg">${Object.keys(SPEEDS).map(s => `<button class="${SET.speed === s ? 'on' : ''}" onclick="SET.speed='${s}';saveSet();gameMenu()">${s[0].toUpperCase() + s.slice(1)}</button>`).join('')}</div>
+    <div class="toggle"><b>Schritt-für-Schritt</b><button class="sw ${SET.step ? 'on' : ''}" onclick="SET.step=!SET.step;saveSet();gameMenu()"></button></div>
+    <button class="btn" onclick="closeOverlay();startGame()">🔄 Neues Spiel</button>
+    <button class="btn danger" onclick="closeOverlay();quitGame()">Aufgeben &amp; zum Menü</button>
+    <button class="btn ghost" onclick="closeOverlay()">Weiter spielen</button></div></div>`);
+}
+function quitGame(){ const g = UI.game; if(g){ g.over = true; g.winner = OP; g.overReason = 'Aufgegeben'; } UI.game = null; if(UI.decide){ const r = UI.decide; UI.decide = null; r({type: 'end', force: true}); } if(UI.choice){ const c = UI.choice; UI.choice = null; c.res([]); } go('home'); }
+function showGameOver(ev){
+  openOverlay(`<div class="sheet center"><h3 style="font-size:24px">${ev.winner === ME ? '🏆 Gewonnen!' : '🦊 Der Bot gewinnt'}</h3><p class="sub">${esc(ev.reason || '')}</p>
+    <div class="acts"><button class="btn pri" onclick="closeOverlay();startGame()">Nochmal</button><button class="btn" onclick="closeOverlay();showLog()">📜 Protokoll ansehen</button><button class="btn ghost" onclick="closeOverlay();UI.game=null;go('home')">Menü</button></div></div>`, true);
+}
+
+/* ---------- Auswahl-Dialoge (Mulligan, Karten, Ja/Nein) ---------- */
+function showChoice(){
+  const ch = UI.choice; if(!ch) return;
+  const r = ch.req, g = UI.game;
+  if(r.kind === 'yesno'){
+    openOverlay(`<div class="sheet center"><h3>${esc(r.prompt)}</h3><div class="acts"><button class="btn pri" id="yes">Ja</button><button class="btn" id="no">Nein</button></div></div>`, true);
+    $('#yes').onclick = () => { closeOverlay(); UI.choice = null; ch.res(true); };
+    $('#no').onclick = () => { closeOverlay(); UI.choice = null; ch.res(false); };
+    return;
+  }
+  if(r.kind === 'mulligan'){
+    const sel = new Set();
+    const draw = () => {
+      openOverlay(`<div class="sheet"><h3>Starthand</h3><div class="sub">${g.first === ME ? 'Du beginnst.' : 'Der Bot beginnt.'} Tippe Karten an, die du austauschen willst.</div>
+        <div class="cardgrid">${r.cards.map(c => `<div class="slot">${cardHTML(c, {cls: sel.has(c.uid) ? 'sel' : ''})}</div>`).join('')}</div>
+        <div class="acts"><button class="btn pri" id="mk">${sel.size ? sel.size + ' Karte(n) austauschen' : 'Hand behalten'}</button></div></div>`, true);
+      for(const el of document.querySelectorAll('#overlay .card')) el.onclick = () => { const u = +el.dataset.uid; sel.has(u) ? sel.delete(u) : sel.add(u); draw(); };
+      $('#mk').onclick = () => { closeOverlay(); UI.choice = null; ch.res([...sel]); };
+    };
+    return draw();
+  }
+  if(r.kind === 'cards'){
+    const sel = new Set();
+    const draw = () => {
+      openOverlay(`<div class="sheet"><h3>${esc(r.prompt)}</h3>
+        <div class="cardgrid">${r.cards.map((u, i) => `<div class="slot">${cardHTML({uid: u, id: r.ids[i], under: []}, {cls: sel.has(u) ? 'sel' : ''})}</div>`).join('')}</div>
+        <div class="acts"><button class="btn pri" id="mk" ${sel.size >= r.min ? '' : 'disabled'}>OK</button>${r.min === 0 ? '<button class="btn" id="none">Keine</button>' : ''}</div></div>`, true);
+      for(const el of document.querySelectorAll('#overlay .card')) el.onclick = e => {
+        const u = +el.dataset.uid;
+        if(e.detail === 2 || e.altKey) return;
+        if(sel.has(u)) sel.delete(u); else { if(sel.size >= r.max) sel.clear(); sel.add(u); }
+        draw();
+      };
+      $('#mk').onclick = () => { closeOverlay(); UI.choice = null; ch.res([...sel]); };
+      if($('#none')) $('#none').onclick = () => { closeOverlay(); UI.choice = null; ch.res([]); };
+    };
+    return draw();
+  }
+}
+// Mensch muss bei 'manual' selbst auflösen
+const _humanChoose = Human.choose;
+Human.choose = function(req, g){
+  if(req.kind === 'manual'){
+    const d = req.src ? D(g.find(req.src).inst) : null;
+    UI.tool = true;
+    setTimeout(() => openOverlay(`<div class="sheet"><h3>✋ Effekt von Hand ausführen</h3>
+      ${d ? `<div class="sub">${esc(nm(d))}</div><p style="white-space:pre-wrap">${esc(txtOf(d))}</p>` : ''}
+      <div class="warn">Erkannt wurde: „${esc(req.text)}“. Setze den Effekt mit dem 🔧 Werkzeug um (Karten antippen für Schaden, Verbannen usw.) und tippe dann auf „Erledigt“.</div>
+      <div class="acts"><button class="btn pri" onclick="closeOverlay()">Verstanden</button></div></div>`), 30);
+  }
+  return _humanChoose.call(this, req, g);
+};
+
+/* ---------- Overlay ---------- */
+function openOverlay(html, center){
+  const o = $('#overlay'); o.innerHTML = html; o.className = center ? 'mid' : '';
+  o.onclick = e => { if(e.target === o && !UI.choice) closeOverlay(); };
+  bindOverlayCards();
+}
+function bindOverlayCards(){
+  for(const el of document.querySelectorAll('#overlay .cardgrid .card')) if(!el.onclick) el.onclick = () => showDetail({id: +el.dataset.id || el.dataset.id, uid: 0, under: []});
+}
+function closeOverlay(){ const o = $('#overlay'); o.className = 'hidden'; o.innerHTML = ''; }
+
+/* ---------- Start ---------- */
+async function boot(force){
+  UI.error = ''; UI.loaded = false; render();
+  try {
+    await CARDS.load(m => { UI.loadMsg = m; if(UI.screen === 'home') render(); }, !!force);
+    UI.loaded = true;
+  } catch(e){
+    UI.error = 'Kartendaten konnten nicht geladen werden (' + e.message + '). Prüfe die Internetverbindung.';
+  }
+  render();
+}
+document.addEventListener('keydown', e => { if((e.key === ' ' || e.key === 'Enter' || e.key === 'ArrowRight') && spotNext){ e.preventDefault(); UI.paused = false; spotNext(); } });
+window.addEventListener('load', () => boot(false));
+// Android-Zurück-Taste: erst Dialoge schließen, dann Bildschirm zurück
+window.onBack = function(){
+  if(!$('#overlay').classList.contains('hidden') && !UI.choice){ closeOverlay(); return true; }
+  if(UI.mode){ UI.mode = null; renderGame(); return true; }
+  if(UI.screen === 'game'){ gameMenu(); return true; }
+  if(UI.screen !== 'home'){ go(UI.screen === 'deck' ? 'decks' : 'home'); return true; }
+  return false;
+};
