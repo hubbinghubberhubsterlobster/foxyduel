@@ -21,3 +21,14 @@ for(let i = 0; i < +N; i++){
 }
 console.log(`Partien ok: ${games}/${N}, manuelle Effekte: ${manual}`);
 for(const [k, v] of errs) console.log('FEHLER x' + v.length + ': ' + k + '\n   zuletzt: ' + v[0]);
+// Top-Decks: alle Namen erkannt?
+const top = JSON.parse(fs.readFileSync(path.join(WWW, 'topdecks.json'), 'utf8'));
+for(const t of top.decks){ const r = DECKS.parse(t.list); const n = r.cards.reduce((a, c) => a + c[1], 0); console.log(`TOPDECK ${n}/60 ${t.name}` + (r.unknown.length ? ' | NICHT GEFUNDEN: ' + r.unknown.join('; ') : '')); }
+// Bot-Partien mit Top-Decks
+let terr = 0;
+for(let i = 0; i < top.decks.length; i++){
+  const a = DECKS.ids({cards: DECKS.parse(top.decks[i].list).cards}), b = DECKS.ids({cards: DECKS.parse(top.decks[(i + 1) % top.decks.length].list).cards});
+  const g = new RULES.Game({defs: CARDS.defs, decks: [a, b], seed: 5 + i, ctrl: [new BOT.Bot(), new BOT.Bot()], hooks: {}});
+  try { await Promise.race([g.start(), new Promise((_, rej) => setTimeout(() => rej(new Error('Timeout')), 20000))]); } catch(e){ terr++; console.log('TOPDECK-FEHLER', top.decks[i].name, String(e.stack).split('\n').slice(0, 2).join(' | ')); }
+}
+console.log('Top-Deck-Partien Fehler:', terr);

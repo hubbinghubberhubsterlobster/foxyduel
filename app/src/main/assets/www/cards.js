@@ -126,7 +126,7 @@ const DECKS = {
   parse(text){
     const cards = [], unknown = [];
     for(const line of String(text || '').split(/\r?\n/)){
-      const m = line.trim().match(/^(\d+)\s*x?\s+(.+?)\s*$/i);
+      const m = line.trim().match(/^(\d+)\s*[x×]?\s+(.+?)\s*[-–—]?\s*$/i);
       if(!m) continue;
       const key = norm(m[2].replace(/\s+[-–—]\s+/, ' '));
       const d = CARDS.byName.get(key);
@@ -182,5 +182,12 @@ const DECKS = {
   }
 };
 
+// Top-Decks (Momentaufnahme beliebter Dreamborn-Decks, liegt der App bei)
+const TOPDECKS = {
+  date: null, source: '', decks: [],
+  async load(){ try { const r = await fetch('topdecks.json', {cache: 'no-store'}); const j = await r.json(); Object.assign(this, j); } catch(e){ this.decks = []; } },
+  deck(i){ const t = this.decks[i]; if(!t) return null; const r = DECKS.parse(t.list); return {name: t.name, cards: r.cards, unknown: r.unknown, top: true}; }
+};
+G.TOPDECKS = TOPDECKS;
 G.CARDS = CARDS; G.DECKS = DECKS; G.DB = DB; G.INKS = INKS; G.compactCard = compact; G.normName = norm;
 })(typeof window !== 'undefined' ? window : globalThis);

@@ -285,7 +285,7 @@ class Game {
       if(!action || action.type === 'end'){
         // Reckless: muss herausfordern, wenn möglich
         const reck = this.legal(p).filter(a => a.type === 'challenge' && this.has(this.find(a.uid).inst, 'reckless'));
-        if(reck.length && !(action && action.force)){ await this.emit({t: 'note', p, text: 'Leichtsinnig: Eine Figur muss noch herausfordern.'}); if(this.ctrl[p].isBot){ await this.act(p, reck[0]); continue; } continue; }
+        if(reck.length && !(action && action.force)){ await this.emit({t: 'note', p, text: 'Impulsiv: Eine Figur muss noch herausfordern.'}); if(this.ctrl[p].isBot){ await this.act(p, reck[0]); continue; } continue; }
         break;
       }
       await this.act(p, action);
@@ -342,7 +342,7 @@ class Game {
         if(this.readyDry(c) && !this.has(c, 'cantQuest') && !this.has(c, 'reckless')) out.push({type: 'quest', uid: c.uid});
         if(!c.exerted && (c.dry || this.has(c, 'rush')) && !this.has(c, 'cantChallenge'))
           for(const t of this.challengeTargets(c)) out.push({type: 'challenge', uid: c.uid, target: t.uid});
-        for(const l of P.play) if(this.isType(l, 'location') && c.loc !== l.uid && (this.def(l).move || 0) <= ink && !c.usedThisTurn.moved)
+        for(const l of P.play) if(this.isType(l, 'location') && c.loc !== l.uid && (this.def(l).move || 0) <= ink)
           out.push({type: 'move', uid: c.uid, loc: l.uid, cost: this.def(l).move || 0});
       }
       d.abil.forEach((a, i) => {
@@ -461,8 +461,8 @@ class Game {
       for(const a of d.abil) if(a.kind === 'static' && a.entersDamage) inst.damage += a.entersDamage;
       await this.emit({t: 'play', p, uid: inst.uid, id: inst.id});
       if(d.type === 'Character' && d.kw.bodyguard){
-        const yes = await this.ask(p, {kind: 'yesno', prompt: d.full + ': Erschöpft ins Spiel bringen (Leibwache)?', intent: 'bodyguard', uid: inst.uid});
-        if(yes){ inst.exerted = true; await this.emit({t: 'exert', p, uid: inst.uid, id: inst.id, why: 'Leibwache'}); }
+        const yes = await this.ask(p, {kind: 'yesno', prompt: d.full + ': Erschöpft ins Spiel bringen (Beschützen)?', intent: 'bodyguard', uid: inst.uid});
+        if(yes){ inst.exerted = true; await this.emit({t: 'exert', p, uid: inst.uid, id: inst.id, why: 'Beschützen'}); }
       }
     }
     await this.fire('play', {p, inst, only: inst});
@@ -483,11 +483,11 @@ class Game {
     if(this.has(inst, 'support')){
       const others = this.players[p].play.filter(c => c.uid !== inst.uid && this.isType(c, 'character'));
       if(others.length){
-        const pick = await this.ask(p, {kind: 'target', prompt: 'Unterstützung: ' + this.str(inst) + ' Stärke an eine andere Figur geben?', options: others.map(c => c.uid), min: 0, max: 1, intent: 'help', src: inst.uid, op: 'support'});
+        const pick = await this.ask(p, {kind: 'target', prompt: 'Unterstützen: ' + this.str(inst) + ' Stärke an eine andere Figur geben?', options: others.map(c => c.uid), min: 0, max: 1, intent: 'help', src: inst.uid, op: 'support'});
         if(pick && pick.length){
           const t = this.find(pick[0]).inst;
           this.addMod(t, {stat: 's', n: this.str(inst)}, 'turn', p);
-          await this.emit({t: 'buff', p, uid: t.uid, id: t.id, text: '+' + this.str(inst) + ' Stärke (Unterstützung)'});
+          await this.emit({t: 'buff', p, uid: t.uid, id: t.id, text: '+' + this.str(inst) + ' Stärke (Unterstützen)'});
         }
       }
     }
@@ -623,7 +623,7 @@ class Game {
     const pick = await this.ask(ctx.p, {kind: 'target', prompt: describeStep(step, this), options: cands.map(c => c.uid), min, max, intent, op: step.op, src: ctx.src && ctx.src.uid, step});
     const out = (pick || []).map(u => this.find(u)).filter(Boolean).map(f => f.inst);
     // Vanish: vom Gegner durch eine Aktion gewählt → verbannt
-    if(ctx.isAction) for(const c of out) if(c.owner !== ctx.p && this.has(c, 'vanish')){ await this.emit({t: 'note', p: c.owner, text: this.def(c).full + ' verschwindet (Vanish).'}); await this.banish(c, {}); }
+    if(ctx.isAction) for(const c of out) if(c.owner !== ctx.p && this.has(c, 'vanish')){ ctx.vanish = ctx.vanish || []; if(!ctx.vanish.includes(c)) ctx.vanish.push(c); }
     return out.filter(c => this.zoneOf(c) === 'play');
   }
   async resolve(steps, ctx){
@@ -641,6 +641,8 @@ class Game {
       await this.check();
     }
     if(ctx.look && ctx.look.length){ this.players[ctx.p].deck.push(...ctx.look); ctx.look = []; }
+    // Verschwinden: nach Ende der Aktion verbannen, falls noch im Spiel
+    if(ctx.vanish){ for(const c of ctx.vanish) if(this.zoneOf(c) === 'play'){ await this.emit({t: 'note', p: c.owner, text: this.def(c).full + ' verschwindet.'}); await this.banish(c, {}); } ctx.vanish = null; }
   }
   async step(st, ctx){
     const p = ctx.p, P = this.players[p], o = this.opp(p);
@@ -705,7 +707,7 @@ class Game {
       case 'inkFromHand': {
         const ok = P.hand.filter(c => c !== (ctx.src || {}));
         if(!ok.length) return false;
-        const pick = await this.ask(p, {kind: 'cards', prompt: 'Karte ins Tintenfass legen', cards: ok.map(c => c.uid), ids: ok.map(c => c.id), min: st.may ? 0 : 1, max: 1, intent: 'discard'});
+        const pick = await this.ask(p, {kind: 'cards', prompt: 'Karte in den Tintenvorrat legen', cards: ok.map(c => c.uid), ids: ok.map(c => c.id), min: st.may ? 0 : 1, max: 1, intent: 'discard'});
         if(!pick || !pick.length) return false;
         const c = P.hand.find(x => x.uid === pick[0]); P.hand.splice(P.hand.indexOf(c), 1); c.exerted = !!st.exerted; P.inkwell.push(c);
         await this.emit({t: 'inkEffect', p, uid: c.uid, id: c.id}); return true;
@@ -772,7 +774,7 @@ class Game {
         }
         case 'grant': this.addMod(t, {kw: st.kw, v: st.v}, st.dur, p); await this.emit({t: 'buff', p: t.owner, uid: t.uid, id: t.id, text: 'erhält ' + kwDe(st.kw, st.v)}); break;
         case 'restrict': for(const w of st.what) this.addMod(t, {flag: 'cant' + w[0].toUpperCase() + w.slice(1), v: true}, st.dur === 'perm' ? 'theirNext' : st.dur, p);
-          await this.emit({t: 'buff', p: t.owner, uid: t.uid, id: t.id, text: 'kann nicht ' + st.what.map(w => ({quest: 'questen', challenge: 'herausfordern', ready: 'bereitgemacht werden'})[w]).join(' / ')}); break;
+          await this.emit({t: 'buff', p: t.owner, uid: t.uid, id: t.id, text: 'kann nicht ' + st.what.map(w => ({quest: 'erkunden', challenge: 'herausfordern', ready: 'bereit gemacht werden'})[w]).join(' / ')}); break;
       }
     }
     return true;
@@ -810,7 +812,7 @@ class Game {
 }
 
 /* ---------- Texte für Anzeige ---------- */
-const KW_DE = {rush: 'Ansturm', evasive: 'Ausweichen', bodyguard: 'Leibwache', ward: 'Schutz', support: 'Unterstützung', reckless: 'Leichtsinnig', vanish: 'Verschwinden', alert: 'Wachsam', challenger: 'Herausforderer', resist: 'Widerstand', singer: 'Sänger', singTogether: 'Gemeinsam singen', shift: 'Gestaltwandel', boost: 'Boost', challengeReady: 'darf bereite Figuren herausfordern', cantBeChallenged: 'kann nicht herausgefordert werden'};
+const KW_DE = {rush: 'Rasant', evasive: 'Wendig', bodyguard: 'Beschützen', ward: 'Behütet', support: 'Unterstützen', reckless: 'Impulsiv', vanish: 'Verschwinden', alert: 'Alarmiert', challenger: 'Herausfordern', resist: 'Robust', singer: 'Singen', singTogether: 'Gemeinsam singen', shift: 'Gestaltwandel', boost: 'Stärken', challengeReady: 'darf bereite Figuren herausfordern', cantBeChallenged: 'kann nicht herausgefordert werden'};
 function kwDe(k, v){ return (KW_DE[k] || k) + (typeof v === 'number' ? ' +' + v : ''); }
 function fmtMod(st){ const nm = {s: 'Stärke', w: 'Willenskraft', l: 'Legende'}; let t = (st.n > 0 ? '+' : '') + st.n + ' ' + nm[st.stat]; if(st.also) t += ', ' + (st.also.n > 0 ? '+' : '') + st.also.n + ' ' + nm[st.also.stat]; return t + (st.dur === 'turn' ? ' (diesen Zug)' : ''); }
 function describeStep(st, g){
@@ -831,8 +833,8 @@ function describeStep(st, g){
     case 'discard': return st.n + ' Karte(n) abwerfen';
     case 'gainLore': return st.n + ' Legende erhalten';
     case 'loseLore': return 'Gegner verliert ' + st.n + ' Legende';
-    case 'inkTop': return 'Oberste Deckkarte ins Tintenfass';
-    case 'inkSel': return what + ' ins Tintenfass';
+    case 'inkTop': return 'Oberste Deckkarte in den Tintenvorrat';
+    case 'inkSel': return what + ' in den Tintenvorrat';
     case 'fromDiscard': return 'Karte aus der Ablage holen';
     case 'lookPick': return 'Karte auf die Hand nehmen';
     case 'manual': return 'Effekt von Hand ausführen';

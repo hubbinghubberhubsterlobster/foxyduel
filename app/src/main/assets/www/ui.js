@@ -43,7 +43,7 @@ function cardHTML(inst, opt = {}){
   const tags = [];
   if(inPlay){
     for(const k of ['rush', 'evasive', 'bodyguard', 'ward', 'reckless', 'support']) if(g.has(inst, k) && !d.kw[k]) tags.push(RULES.kwDe(k));
-    if(g.has(inst, 'cantQuest')) tags.push('🚫 Quest');
+    if(g.has(inst, 'cantQuest')) tags.push('🚫 Erkunden');
     if(g.has(inst, 'cantChallenge')) tags.push('🚫 ⚔');
     if(inst.under.length) tags.push('▤ ' + inst.under.length);
   }
@@ -86,7 +86,8 @@ function go(screen, extra){ UI.screen = screen; Object.assign(UI, extra || {}); 
 function deckOptions(sel){
   const decks = DECKS.all();
   return `<option value="auto" ${sel === 'auto' ? 'selected' : ''}>🎲 Zufallsdeck (2 Farben, automatisch gebaut)</option>` +
-    decks.map(d => `<option value="${d.id}" ${sel === d.id ? 'selected' : ''}>${esc(d.name)} (${DECKS.stats(d).n})</option>`).join('');
+    (decks.length ? `<optgroup label="Meine Decks">` + decks.map(d => `<option value="${d.id}" ${sel === d.id ? 'selected' : ''}>${esc(d.name)} (${DECKS.stats(d).n})</option>`).join('') + '</optgroup>' : '') +
+    (TOPDECKS.decks.length ? `<optgroup label="🏆 Top-Decks (Dreamborn)">` + TOPDECKS.decks.map((t, i) => `<option value="top:${i}" ${sel === 'top:' + i ? 'selected' : ''}>${esc(t.name)}</option>`).join('') + '</optgroup>' : '');
 }
 function homeHTML(){
   const cov = UI.loaded ? CARDS.coverage() : null;
@@ -101,6 +102,7 @@ function homeHTML(){
       <label class="f">Dein Deck</label><select onchange="SET.deckMe=this.value;saveSet()">${deckOptions(SET.deckMe)}</select>
       <label class="f">Deck des Bots</label><select onchange="SET.deckBot=this.value;saveSet()">${deckOptions(SET.deckBot)}</select>
       <button class="btn pri" style="margin-top:8px;padding:14px" onclick="startGame()">▶ Spiel gegen den Bot</button>
+      ${TOPDECKS.decks.length ? `<button class="btn ghost sm" onclick="go('decks')">🏆 ${TOPDECKS.decks.length} Top-Decks von Dreamborn ansehen</button>` : ''}
     </div>
     <div class="row" style="margin-top:12px">
       <button class="btn grow" onclick="go('decks')">🃏 Decks</button>
@@ -124,9 +126,31 @@ function decksHTML(){
     </div>
     <div class="panel list" style="margin-top:14px">
       ${decks.length ? decks.map(d => { const s = DECKS.stats(d); return `<div class="it"><div class="grow"><b>${esc(d.name)}</b><div class="sub">${s.n} Karten · ${s.ink} tintenfähig · ${s.colors.map(c => (INKS[c] || {}).de || c).join('/')}${s.n !== 60 ? ' · ⚠️ nicht 60' : ''}</div></div>
-        <button class="btn sm" onclick="go('deck',{editId:'${d.id}'})">Bearbeiten</button></div>`; }).join('') : '<div class="sub">Noch keine Decks. Importiere eine Liste (z. B. aus Dreamborn, inkdecks oder Foxycana) oder bau ein Auto-Deck.</div>'}
+        <button class="btn sm" onclick="go('deck',{editId:'${d.id}'})">Bearbeiten</button></div>`; }).join('') : '<div class="sub">Noch keine eigenen Decks. Importiere eine Liste (z. B. aus Dreamborn, inkdecks oder Foxycana) oder bau ein Auto-Deck.</div>'}
     </div>
+    ${topDecksHTML()}
   </div>`;
+}
+function topDecksHTML(){
+  if(!TOPDECKS.decks.length) return '';
+  const inkDots = inks => inks.map(c => `<i style="background:${(INKS[c] || {}).c || '#666'}" title="${esc((INKS[c] || {}).de || c)}"></i>`).join('');
+  return `<h2>🏆 Top-Decks von Dreamborn</h2>
+    <div class="sub" style="margin-top:-6px">Beliebteste Decks · Stand ${esc(new Date(TOPDECKS.date).toLocaleDateString('de-DE'))}</div>
+    <div class="panel list" style="margin-top:10px">${TOPDECKS.decks.map((t, i) => { const d = TOPDECKS.deck(i); const n = d ? d.cards.reduce((a, c) => a + c[1], 0) : 0; return `<div class="it"><div class="grow"><b>${esc(t.name)}</b>
+      <div class="sub row" style="gap:6px"><span class="dots">${inkDots(t.inks)}</span> von ${esc(t.author)} · ${n}/60 Karten erkannt${d && d.unknown.length ? ' ⚠️' : ''}</div></div>
+      <div class="row" style="gap:6px;justify-content:flex-end">
+        <button class="btn sm pri" onclick="playTop(${i})">▶ Spielen</button>
+        <button class="btn sm" onclick="botTop(${i})" title="Bot spielt dieses Deck">🤖</button>
+        <button class="btn sm" onclick="saveTop(${i})" title="In meine Decks übernehmen">＋</button>
+        <a class="btn sm ghost" href="${esc(t.url)}" target="_blank" rel="noopener" title="Auf Dreamborn ansehen">↗</a></div></div>`; }).join('')}</div>
+    <div class="sub" style="margin-top:8px">Weitere Decks: auf Dreamborn öffnen, Deckliste kopieren und unter „Deck importieren“ einfügen.</div>`;
+}
+function playTop(i){ SET.deckMe = 'top:' + i; saveSet(); go('home'); toast('Dein Deck: ' + TOPDECKS.decks[i].name); }
+function botTop(i){ SET.deckBot = 'top:' + i; saveSet(); toast('Bot spielt: ' + TOPDECKS.decks[i].name); render(); }
+function saveTop(i){ const d = TOPDECKS.deck(i); if(!d) return; DECKS.add({name: d.name, cards: d.cards}); toast('„' + d.name + '“ in deine Decks übernommen'); render(); }
+async function pasteDeck(){
+  try { const t = await navigator.clipboard.readText(); if(!t.trim()){ toast('Zwischenablage ist leer'); return; } $('#dtext').value = t; const r = DECKS.parse(t); $('#dmsg').innerHTML = r.cards.length ? '✓ ' + r.cards.reduce((a, c) => a + c[1], 0) + ' Karten erkannt' + (r.unknown.length ? ' · ⚠️ nicht gefunden: ' + esc(r.unknown.join(', ')) : '') : '⚠️ Keine Karten erkannt'; }
+  catch(e){ toast('Kein Zugriff auf die Zwischenablage – bitte mit Strg+V / lange drücken einfügen', 4000); $('#dtext').focus(); }
 }
 function deckEditHTML(){
   const d = UI.editId ? DECKS.get(UI.editId) : null;
@@ -134,6 +158,7 @@ function deckEditHTML(){
     <div class="row"><button class="btn sm" onclick="go('decks')">‹ Zurück</button><h2 class="grow" style="margin:0">${d ? 'Deck bearbeiten' : 'Deck importieren'}</h2></div>
     <label class="f">Name</label><input id="dname" value="${esc(d ? d.name : '')}" placeholder="z. B. Bernstein/Stahl">
     <label class="f">Kartenliste (eine Zeile pro Karte: „4 Elsa - Snow Queen“, Deutsch oder Englisch)</label>
+    <div class="row" style="margin-bottom:6px"><button class="btn sm" onclick="pasteDeck()">📋 Aus Zwischenablage einfügen</button><a class="btn sm ghost" href="https://dreamborn.ink/de/decks?sort=popular" target="_blank" rel="noopener">↗ Dreamborn öffnen</a></div>
     <textarea id="dtext" placeholder="4 Elsa - Snow Queen&#10;4 Be Prepared&#10;…">${esc(d ? DECKS.toText(d) : '')}</textarea>
     <div id="dmsg" class="sub" style="margin-top:6px"></div>
     <div class="row" style="margin-top:12px">
@@ -186,6 +211,10 @@ function settingsHTML(){
    Spiel
    ========================================================= */
 function buildDeck(sel){
+  if(String(sel).startsWith('top:')){
+    const d = TOPDECKS.deck(+sel.slice(4));
+    if(d && d.cards.length){ if(d.unknown.length) toast('⚠️ ' + d.unknown.length + ' Karte(n) aus „' + d.name + '“ nicht gefunden: ' + d.unknown.join(', '), 6000); return DECKS.ids(d); }
+  }
   if(sel !== 'auto'){ const d = DECKS.get(sel); if(d && DECKS.stats(d).n) return DECKS.ids(d); }
   return DECKS.ids(DECKS.generate());
 }
@@ -220,11 +249,11 @@ function evText(ev){
     case 'turnEnd': return ev.p === ME ? 'Du beendest deinen Zug.' : 'Gegner beendet seinen Zug.';
     case 'draw': return ev.p === ME ? 'Du ziehst ' + n(ev.id) + '.' : 'Gegner zieht eine Karte.';
     case 'drawFail': return who + ' kann nicht ziehen – Deck leer.';
-    case 'ink': return (ev.p === ME ? 'Du legst ' : 'Gegner legt ') + n(ev.id) + ' ins Tintenfass.';
-    case 'inkEffect': return n(ev.id) + ' wandert ins Tintenfass.';
+    case 'ink': return (ev.p === ME ? 'Du legst ' : 'Gegner legt ') + n(ev.id) + ' in den Tintenvorrat.';
+    case 'inkEffect': return n(ev.id) + ' wandert in den Tintenvorrat.';
     case 'play': return who + (ev.p === ME ? ' spielst ' : ' spielt ') + n(ev.id) + (ev.sung ? ' (gesungen von ' + ev.sung.map(u => { const f = g.find(u); return f ? n(f.inst.id) : '?'; }).join(', ') + ')' : ' für ' + D(ev.id).cost + ' Tinte') + '.';
     case 'shift': return who + (ev.p === ME ? ' spielst ' : ' spielt ') + n(ev.id) + ' per Gestaltwandel auf ' + n(ev.ontoId) + '.';
-    case 'quest': return n(ev.id) + ' questet: +' + ev.lore + ' Legende.';
+    case 'quest': return n(ev.id) + ' erkundet: +' + ev.lore + ' Legende.';
     case 'lore': return who + (ev.p === ME ? ' hast ' : ' hat ') + 'jetzt ' + ev.total + ' Legende (+' + ev.n + ').';
     case 'loreLoss': return who + (ev.p === ME ? ' verlierst ' : ' verliert ') + ev.n + ' Legende (jetzt ' + ev.total + ').';
     case 'challenge': return n(ev.id) + ' fordert ' + n(ev.targetId) + ' heraus.';
@@ -398,7 +427,7 @@ function renderGame(){
   for(const el of document.querySelectorAll('#app .card[data-uid]')) el.onclick = () => onCardClick(+el.dataset.uid);
   if(hoverKey && !document.querySelector('.card:hover')) hoverHide();
 }
-// Tintenfass-Reihe wie am Tisch: verdeckt, erschöpfte Tinte quer.
+// Tintenvorrat-Reihe wie am Tisch: verdeckt, erschöpfte Tinte quer.
 // Die neue Tintenkarte des Gegners bleibt bis zum Ende seines Zuges offen.
 function inkRow(P, isOpp){
   const g = UI.game;
@@ -407,7 +436,7 @@ function inkRow(P, isOpp){
     const open = isOpp && g.active === OP && c.inkedTurn === g.turn;
     return `<div class="slot ${c.exerted ? 'ex' : ''}">${open ? cardHTML(c, {cls: 'inked'}) : '<div class="card back"></div>'}</div>`;
   }).join('');
-  return `<div class="zone ink ${isOpp ? 'opp' : 'me'}"><span class="inklbl">💧 ${ready}/${P.inkwell.length}</span>${cards || '<span class="empty">Tintenfass leer</span>'}</div>`;
+  return `<div class="zone ink ${isOpp ? 'opp' : 'me'}"><span class="inklbl">💧 ${ready}/${P.inkwell.length}</span>${cards || '<span class="empty">Tintenvorrat leer</span>'}</div>`;
 }
 function toolHTML(){
   return `<div class="tool"><b style="font-size:12px">🔧 Werkzeug</b>
@@ -446,7 +475,7 @@ function decideWith(a){ const r = UI.decide; if(!r) return; UI.decide = null; UI
 function endTurn(){
   const g = UI.game;
   const left = g.legal(ME).filter(a => a.type === 'quest');
-  if(left.length && !UI.confirmEnd){ UI.confirmEnd = true; toast(left.length + ' Figur(en) könnten noch questen. Nochmal tippen zum Beenden.', 2500); setTimeout(() => UI.confirmEnd = false, 2600); return; }
+  if(left.length && !UI.confirmEnd){ UI.confirmEnd = true; toast(left.length + ' Figur(en) könnten noch erkunden. Nochmal tippen zum Beenden.', 2500); setTimeout(() => UI.confirmEnd = false, 2600); return; }
   UI.confirmEnd = false;
   decideWith({type: 'end'});
 }
@@ -463,8 +492,8 @@ function actionMenu(inst){
   const sg = L.filter(a => a.type === 'sing');
   if(sg.length) items.push(btn('🎵 Singen (ohne Tinte)', () => sg.length === 1 ? decideWith(sg[0]) : pickMode('Wer singt?', sg.map(a => a.singers[0]), u => decideWith(sg.find(a => a.singers[0] === u)), inst)));
   if(once('singTogether')) items.push(btn('🎶 Gemeinsam singen', () => decideWith(once('singTogether'))));
-  if(once('ink')) items.push(btn('💧 Ins Tintenfass legen', () => decideWith(once('ink'))));
-  if(once('quest')) items.push(btn(`◊ Questen (+${g.loreOf(inst)} Legende)`, () => decideWith(once('quest'))));
+  if(once('ink')) items.push(btn('💧 In den Tintenvorrat legen', () => decideWith(once('ink'))));
+  if(once('quest')) items.push(btn(`◊ Erkunden (+${g.loreOf(inst)} Legende)`, () => decideWith(once('quest'))));
   const chs = L.filter(a => a.type === 'challenge');
   if(chs.length) items.push(btn('⚔ Herausfordern …', () => pickMode('Wen herausfordern?', chs.map(a => a.target), u => decideWith(chs.find(a => a.target === u)), inst, true)));
   const mv = L.filter(a => a.type === 'move');
@@ -649,6 +678,7 @@ async function boot(force){
   UI.error = ''; UI.loaded = false; render();
   try {
     await CARDS.load(m => { UI.loadMsg = m; if(UI.screen === 'home') render(); }, !!force);
+    await TOPDECKS.load();
     UI.loaded = true;
   } catch(e){
     UI.error = 'Kartendaten konnten nicht geladen werden (' + e.message + '). Prüfe die Internetverbindung.';
