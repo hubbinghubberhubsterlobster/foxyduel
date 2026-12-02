@@ -32,3 +32,5 @@ for(let i = 0; i < top.decks.length; i++){
   try { await Promise.race([g.start(), new Promise((_, rej) => setTimeout(() => rej(new Error('Timeout')), 20000))]); } catch(e){ terr++; console.log('TOPDECK-FEHLER', top.decks[i].name, String(e.stack).split('\n').slice(0, 2).join(' | ')); }
 }
 console.log('Top-Deck-Partien Fehler:', terr);
+// gezielte Karten prüfen (Fehlermeldungen von Nutzern)
+for(const d of CARDS.list.filter(d => d.name === 'Kevin')) console.log('CHECK', d.full, '| auto=' + d.auto, '| EN:', JSON.stringify(d.txt).slice(0, 160), d.auto ? '' : '| offen: ' + d.manual.join(' / '));

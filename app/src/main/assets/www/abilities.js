@@ -222,6 +222,7 @@ function parseClause(t){
   if((m = s.match(/^(?:you may )?play (?:a|an) ([a-z' ]*?)(character|action|item|song|location|card)(?: card)?(?: with cost (\d+) or less)?(?: from your (hand|discard))? for free/))) return ret({op: 'playFree', type: m[2] === 'card' ? null : m[2], subtype: m[1].trim() || null, maxCost: m[3] ? +m[3] : null, from: m[4] || 'hand'});
   if((m = s.match(/^put the top (\w+) cards? of your deck into your discard/))) return ret({op: 'mill', n: num(m[1])});
   if((m = s.match(/^put (.+?) on the bottom of (?:their|its|your) (?:player's )?deck/))){ const p = parseSel(m[1]); if(p) return ret({op: 'toDeckBottom', sel: p.sel}); }
+  if((m = s.match(/^put (.+?) on (?:the )?top of (?:their|its|your) (?:player's )?deck/))){ const p = parseSel(m[1]); if(p) return ret({op: 'toDeckTop', sel: p.sel}); }
   if((m = s.match(/^give (.+?) ([+-]\d+) \{(s|w|l)\}/))){ const p = parseSel(m[1]); if(p) return ret({op: 'mod', sel: p.sel, stat: m[3], n: +m[2], dur: parseDur(s)}); }
   if((m = s.match(/^give (.+?) (rush|evasive|ward|bodyguard|support|reckless|alert|challenger \+\d+|resist \+\d+)/))){ const p = parseSel(m[1]); const k = parseKeyword(m[2]); if(p && k) return ret({op: 'grant', sel: p.sel, kw: k.k, v: k.v, dur: parseDur(s)}); }
   if((m = s.match(/^you may put a card from your hand into your inkwell(?: facedown)?( and exerted)?/))) return ret({op: 'inkFromHand', exerted: !!m[1], may: true});

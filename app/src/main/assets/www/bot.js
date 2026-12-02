@@ -45,7 +45,7 @@ function evalSteps(g, steps, p, src){
         else if(sel.mode === 'self') v -= 1;
         else v += opp.length ? Math.max(...opp.map(c => value(g, c))) : (own.length && !st.may ? -Math.min(...own.map(c => value(g, c))) : 0);
         break;
-      case 'toHand': case 'toDeck': case 'inkSel':
+      case 'toHand': case 'toDeck': case 'toDeckTop': case 'inkSel':
         if(sel.mode === 'self') v += st.op === 'toHand' ? -0.5 : -1;
         else if(sel.side === 'own') v += 0.3;
         else v += opp.length ? Math.max(...opp.map(c => value(g, c))) * 0.7 : 0;

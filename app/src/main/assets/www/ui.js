@@ -275,7 +275,7 @@ function evText(ev){
     case 'ready': return n(ev.id) + ' wird bereitgemacht.';
     case 'exert': return n(ev.id) + ' wird erschöpft' + (ev.why ? ' (' + ev.why + ')' : '') + '.';
     case 'toHand': return n(ev.id) + ' geht zurück auf die Hand.';
-    case 'toDeck': return n(ev.id) + ' wird ins Deck gemischt.';
+    case 'toDeck': return n(ev.id) + (ev.top ? ' wird oben auf das Deck gelegt.' : ' wird ins Deck gemischt.');
     case 'discard': return who + (ev.p === ME ? ' wirfst ' : ' wirft ') + n(ev.id) + ' ab.';
     case 'reveal': return who + (ev.p === ME ? ' nimmst ' : ' nimmt ') + n(ev.id) + (ev.from ? ' aus der ' + ev.from : '') + ' → ' + ev.to + '.';
     case 'look': return who + (ev.p === ME ? ' schaust ' : ' schaut ') + 'die obersten ' + ev.n + ' Karten an.';
@@ -367,7 +367,7 @@ function groupEffects(gr){
       case 'heal': add(e.uid, e.id, '+' + e.n + ' geheilt', 'ok'); break;
       case 'banish': add(e.uid, e.id, '☠ verbannt', 'bad'); break;
       case 'toHand': add(e.uid, e.id, '↩ auf die Hand', 'bad'); break;
-      case 'toDeck': add(e.uid, e.id, '↺ ins Deck', 'bad'); break;
+      case 'toDeck': add(e.uid, e.id, e.top ? '⤒ oben aufs Deck' : '↺ ins Deck', 'bad'); break;
       case 'exert': add(e.uid, e.id, '↷ erschöpft' + (e.why ? ' (' + e.why + ')' : ''), ''); break;
       case 'ready': add(e.uid, e.id, '↺ bereit', 'ok'); break;
       case 'buff': add(e.uid, e.id, e.text, 'ok'); break;
