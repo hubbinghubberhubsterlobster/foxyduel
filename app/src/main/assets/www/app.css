@@ -132,7 +132,7 @@ label.f{display:block;font-size:12px;color:var(--tx2);margin:10px 0 4px}
 #spot .prog{width:min(320px,70vw);height:4px;background:#ffffff22;border-radius:4px;margin-top:14px;overflow:hidden}
 #spot .prog i{display:block;height:100%;background:var(--acc);width:0}
 @keyframes pop{from{transform:scale(.6);opacity:0}}
-#toasts{position:fixed;left:0;right:0;top:48px;display:flex;flex-direction:column;align-items:center;gap:6px;z-index:60;pointer-events:none}
+#toasts{position:fixed;left:0;right:0;top:40%;display:flex;flex-direction:column;align-items:center;gap:6px;z-index:60;pointer-events:none}
 .toast{background:#0b0e1dee;border:1px solid var(--line);padding:7px 12px;border-radius:10px;font-size:13px;animation:fadein .2s;max-width:92vw}
 .banner{position:fixed;left:50%;top:40%;transform:translate(-50%,-50%);z-index:45;font-size:26px;font-weight:900;padding:14px 26px;border-radius:14px;background:var(--bg2);border:2px solid var(--acc);animation:pop .3s;pointer-events:none}
 .log .t{font-weight:800;color:var(--acc2);margin:12px 0 4px;font-size:13px}
@@ -143,10 +143,6 @@ label.f{display:block;font-size:12px;color:var(--tx2);margin:10px 0 4px}
 /* Breite Bildschirme: Leisten und Texte etwas größer */
 @media (min-width:1000px){ #toasts{left:auto;right:16px;top:auto;bottom:110px;align-items:flex-end;width:360px} .ptop,.pbot{font-size:15px;padding:9px 18px} .lore{font-size:20px} .lorebar{max-width:320px} .mid .tick{font-size:14px} .actions{justify-content:center} .actions .btn{flex:0 1 420px;padding:14px} #spot .cap{font-size:24px;max-width:800px} #spot .det{font-size:16px;max-width:760px} }
 
-/* Gegnerische Tintenkarte (bis Zugende offen) */
-.inkshow{display:flex;align-items:center;gap:6px;padding:3px 8px 3px 6px;border:1px dashed #4aa3ff;border-radius:10px;background:#0f2340;margin-right:6px}
-.inkshow>span{font-size:11px;color:#9fd0ff;writing-mode:vertical-rl;transform:rotate(180deg)}
-.card.inked{box-shadow:0 0 0 2px #4aa3ff,0 0 14px #4aa3ff88}
 /* Hover-Vorschau */
 #hover{position:fixed;top:50%;transform:translateY(-50%);z-index:70;display:none;flex-direction:column;gap:8px;pointer-events:none;width:min(360px,30vw)}
 #hover.right{right:18px}
@@ -155,3 +151,13 @@ label.f{display:block;font-size:12px;color:var(--tx2);margin:10px 0 4px}
 #hover .hv-card img{width:100%;height:100%;object-fit:cover;border-radius:16px;box-shadow:0 10px 40px #000c}
 #hover .hv-card .card{position:relative;width:100%;height:100%}
 #hover .hv-txt{background:#0b0e1df2;border:1px solid var(--line);border-radius:12px;padding:10px 12px;font-size:13.5px;max-height:30vh;overflow:auto}
+
+/* Tintenfass-Reihe */
+.zone.ink{--cw:max(30px, calc(min(15.5vw, 11.5vh, 170px) * .42));--ch:calc(var(--cw) * 1.4);min-height:calc(var(--ch) + 8px);padding:3px 10px;gap:0;background:#0a1530aa;border-top:1px solid #1d2c55;border-bottom:1px solid #1d2c55}
+.zone.ink .slot+.slot{margin-left:calc(var(--cw) * -.42)}
+.zone.ink .slot.ex+.slot,.zone.ink .slot+.slot.ex{margin-left:calc(var(--cw) * -.2)}
+.zone.ink .card{border-width:1px;box-shadow:0 1px 4px #0009}
+.zone.ink .card.back::after{font-size:calc(var(--cw)*.35)}
+.zone.ink .inklbl{font-size:12px;font-weight:700;color:#9fd0ff;margin-right:10px;white-space:nowrap}
+.zone.ink .slot:has(.inked){z-index:2;margin-left:4px!important;margin-right:4px}
+.card.inked{box-shadow:0 0 0 2px #4aa3ff,0 0 14px #4aa3ff88}

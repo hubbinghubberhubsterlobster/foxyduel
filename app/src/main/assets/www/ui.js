@@ -372,7 +372,8 @@ function renderGame(){
   $('#app').innerHTML = `<div class="game">
     <div class="ptop"><span class="who">🤖 Bot</span><span class="lore">${op.lore}◊</span>${loreBar(op)}<span class="pill">✋${op.hand.length}</span><span class="pill">${inkTxt(op)}</span><span class="pill">🂠${op.deck.length}</span><span class="pill" onclick="showPile(${OP})">🗑${op.discard.length}</span></div>
     <div class="field">
-      <div class="zone small">${opInk()}${zone(op, notChar)}</div>
+      ${inkRow(op, true)}
+      <div class="zone small">${zone(op, notChar)}</div>
       <div class="zone">${zone(op, isChar)}</div>
       <div class="mid">
         <span class="turn ${g.active === ME ? 'me' : 'op'}">${g.over ? 'Ende' : g.active === ME ? 'Dein Zug' : 'Gegner'} · ${Math.ceil(g.turn / 2) || 1}</span>
@@ -384,6 +385,7 @@ function renderGame(){
       </div>
       <div class="zone">${zone(me, isChar)}</div>
       <div class="zone small">${zone(me, notChar)}</div>
+      ${inkRow(me, false)}
     </div>
     ${prompt}
     <div class="pbot"><span class="who">🦊 Du</span><span class="lore">${me.lore}◊</span>${loreBar(me)}<span class="pill">${inkTxt(me)}</span><span class="pill">🂠${me.deck.length}</span><span class="pill" onclick="showPile(${ME})">🗑${me.discard.length}</span></div>
@@ -396,13 +398,16 @@ function renderGame(){
   for(const el of document.querySelectorAll('#app .card[data-uid]')) el.onclick = () => onCardClick(+el.dataset.uid);
   if(hoverKey && !document.querySelector('.card:hover')) hoverHide();
 }
-// Gegnerische Tintenkarte dieses Zuges: offen bis zum Ende seines Zuges, danach verdeckt
-function opInk(){
-  const g = UI.game, op = g.players[OP];
-  if(g.active !== OP) return '';
-  const fresh = op.inkwell.filter(c => c.inkedTurn === g.turn);
-  if(!fresh.length) return '';
-  return `<div class="inkshow"><span>💧 neu im Tintenfass</span>${fresh.map(c => slotHTML(c, {cls: 'inked'})).join('')}</div>`;
+// Tintenfass-Reihe wie am Tisch: verdeckt, erschöpfte Tinte quer.
+// Die neue Tintenkarte des Gegners bleibt bis zum Ende seines Zuges offen.
+function inkRow(P, isOpp){
+  const g = UI.game;
+  const ready = P.inkwell.filter(c => !c.exerted).length;
+  const cards = P.inkwell.map(c => {
+    const open = isOpp && g.active === OP && c.inkedTurn === g.turn;
+    return `<div class="slot ${c.exerted ? 'ex' : ''}">${open ? cardHTML(c, {cls: 'inked'}) : '<div class="card back"></div>'}</div>`;
+  }).join('');
+  return `<div class="zone ink ${isOpp ? 'opp' : 'me'}"><span class="inklbl">💧 ${ready}/${P.inkwell.length}</span>${cards || '<span class="empty">Tintenfass leer</span>'}</div>`;
 }
 function toolHTML(){
   return `<div class="tool"><b style="font-size:12px">🔧 Werkzeug</b>
