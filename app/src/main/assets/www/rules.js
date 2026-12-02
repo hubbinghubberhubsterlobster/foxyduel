@@ -142,7 +142,7 @@ class Game {
     }
     return 0;
   }
-  pflag(p, flag){ return this.pflags.some(f => f.p === p && f.flag === flag && this.modActive(f)); }
+  pflag(p, flag){ return this.pflags.some(f => f.p === p && f.flag === flag && this.modActive(f)) || this.auras().some(({src, a}) => a.oppFlag === flag && src.owner !== p); }
 
   /* ---------- Bedingungen ---------- */
   condOk(cond, inst, p){
@@ -198,6 +198,7 @@ class Game {
     if(sel.types && !sel.types.includes(d.type.toLowerCase())) return false;
     if(sel.side === 'own' && inst.owner !== ctrl) return false;
     if(sel.side === 'opp' && inst.owner === ctrl) return false;
+    if(sel.challenged && inst.challengedTurn !== this.turn) return false;
     if(sel.other && src && inst.uid === src.uid) return false;
     if(sel.damaged === true && !inst.damage) return false;
     if(sel.damaged === false && inst.damage) return false;
@@ -468,7 +469,7 @@ class Game {
         const cost = a.cost;
         if(cost.exert && (c.exerted || (d.type === 'Character' && !c.dry))) return;
         if(cost.ink > ink) return;
-        if(cost.discard > P.hand.length) return;
+        if(cost.discard > (cost.discardType ? P.hand.filter(c => this.def(c).type.toLowerCase() === cost.discardType).length : P.hand.length)) return;
         if(cost.banishOther && !P.play.some(o => o.uid !== c.uid && this.isType(o, cost.banishOther))) return;
         if(cost.exertOther && P.play.filter(o => o.uid !== c.uid && !o.exerted && this.isType(o, cost.exertOther) && (cost.exertOther !== 'character' || o.dry)).length < 1) return;
         out.push({type: 'activate', uid: c.uid, idx: i, cost: cost.ink});
@@ -550,7 +551,7 @@ class Game {
         if(ab.oncePerTurn) inst.usedThisTurn['a' + a.idx] = this.turn;
         if(ab.cost.exert) inst.exerted = true;
         await this.payInk(p, ab.cost.ink);
-        if(ab.cost.discard) await this.discardChoose(p, ab.cost.discard, inst);
+        if(ab.cost.discard) this._costDiscard = await this.discardChoose(p, ab.cost.discard, inst, false, ab.cost.discardType);
         if(ab.cost.banishOther){
           const opts = P.play.filter(o => o.uid !== inst.uid && this.isType(o, ab.cost.banishOther));
           const pick = await this.ask(p, {kind: 'target', prompt: 'Kosten: eine eigene Karte verbannen', options: opts.map(o => o.uid), min: 1, max: 1, intent: 'harm', op: 'payBanish'});
@@ -656,7 +657,7 @@ class Game {
     await this.trig('challenges', {p, inst: att, other: tgt, loc: att.loc});
     await this.trig('challenged', {p: tgt.owner, inst: tgt, other: att, loc: tgt.loc});
     if(this.zoneOf(att) !== 'play' || this.zoneOf(tgt) !== 'play'){ await this.check(); return; }
-    this.inChallenge = {att: att.uid, tgt: tgt.uid};
+    this.inChallenge = {att: att.uid, tgt: tgt.uid}; tgt.challengedTurn = this.turn;
     const wpd = q => this.auras().some(({src, a}) => a.wpDamage && src.owner === q);
     const aStr = (wpd(att.owner) ? this.wp(att) : this.str(att)) + (+this.has(att, 'challenger') || 0);
     const dStr = this.isType(tgt, 'location') ? 0 : (wpd(tgt.owner) ? this.wp(tgt) : this.str(tgt));
@@ -709,6 +710,7 @@ class Game {
     if(this.shieldUse(inst)){ await this.emit({t: 'note', p: inst.owner, text: this.def(inst).full + ' nimmt keinen Schaden.'}); return 0; }
     const real = opts.counters ? n : Math.max(0, n - (+this.has(inst, 'resist') || 0));
     if(!real) return 0;
+    if(!opts.redirected){ const prot = this.players[inst.owner].play.find(c => c.uid !== inst.uid && this.isType(c, 'character') && this.has(c, 'shieldAnother')); if(prot){ await this.emit({t: 'note', p: inst.owner, text: this.def(prot).full + ' nimmt den Schaden auf sich.'}); return this.damage(prot, real, Object.assign({}, opts, {counters: true, redirected: true})); } }
     inst.damage += real;
     this.dmgTurn[inst.owner] = this.turn;
     await this.emit({t: 'damage', p: inst.owner, uid: inst.uid, id: inst.id, n: real, src: opts.src && opts.src.uid});
@@ -734,6 +736,7 @@ class Game {
     if(!f || f.zone !== 'play') return;
     const P = f.p;
     const oldLoc = inst.loc;
+    const retHand = info.challenge && this.has(inst, 'retOnChallengeBanish');
     P.play.splice(P.play.indexOf(inst), 1);
     this.mods = this.mods.filter(m => m.uid !== inst.uid);
     for(const c of P.play) if(c.loc === inst.uid) c.loc = null;
@@ -745,6 +748,7 @@ class Game {
     await this.trig('banished', binfo);
     await this.trig('leavesPlay', binfo);
     if(info.challenge && info.by && this.zoneOf(info.by) === 'play') await this.trig('banishesInChallenge', {p: info.by.owner, inst: info.by, other: inst, inChallenge: true});
+    if(retHand && P.discard.includes(inst)){ P.discard.splice(P.discard.indexOf(inst), 1); P.hand.push(inst); await this.emit({t: 'toHand', p: P.id, uid: inst.uid, id: inst.id}); }
   }
   // Zustandsprüfung: alles mit Schaden ≥ Willenskraft wird verbannt
   async check(){
@@ -870,7 +874,7 @@ class Game {
     for(const st of steps){
       if(this.over) return;
       if(st.ifPrev && !prevDone) continue;
-      if(st.cond && !this.condOk(st.cond, ctx.src, ctx.p)) { prevDone = false; continue; }
+      if(st.cond && !this.condOk(st.cond, ctx.src, ctx.p)) { prevDone = false; if(st.else) await this.resolve(st.else, ctx); continue; }
       if(st.condNot && this.condOk(st.condNot, ctx.src, ctx.p)) { prevDone = false; continue; }
       if(st.may){
         const yes = await this.ask(ctx.p, {kind: 'yesno', prompt: (ctx.src ? this.def(ctx.src).full + ': ' : '') + describeStep(st, this) + '?', intent: 'may', step: st, src: ctx.src && ctx.src.uid});
@@ -916,6 +920,53 @@ class Game {
         return true;
       }
       case 'noop': return true;
+      case 'ifElse': return this.resolve(this.condOk(st.cond, ctx.src, p) ? st.then : st.else, ctx).then(() => true);
+      case 'bounceToPlay': {
+        const own = P.play.filter(c => this.isType(c, 'character'));
+        if(!own.length) return false;
+        const pick = await this.ask(p, {kind: 'target', prompt: 'Eigene Figur auf die Hand nehmen', options: own.map(c => c.uid), min: 1, max: 1, intent: 'help', op: 'toHand'});
+        const t = own.find(c => c.uid === (pick || [])[0]) || own[0];
+        const cost = this.def(t).cost;
+        await this.step({op: 'toHand', sel: {mode: 'ref'}}, Object.assign({}, ctx, {last: [t]}));
+        return this.step({op: 'playFree', type: 'character', maxCost: cost, may: true}, ctx);
+      }
+      case 'eachCharToInk': {
+        for(const q of [p, o]){
+          const Q = this.players[q], own = Q.play.filter(c => this.isType(c, 'character'));
+          if(!own.length) continue;
+          const pick = await this.ask(q, {kind: 'target', prompt: 'Eine deiner Figuren in den Tintenvorrat legen', options: own.map(c => c.uid), min: 1, max: 1, intent: 'harm', op: 'banish'});
+          const t = own.find(c => c.uid === (pick || [])[0]) || own[0];
+          this.takeOut(t); t.exerted = true; Q.inkwell.push(t);
+          await this.emit({t: 'inkEffect', p: q, uid: t.uid, id: t.id});
+          await this.trig('leavesPlay', {p: q, inst: t});
+        }
+        return true;
+      }
+      case 'discardEither': {
+        const Q = this.players[o];
+        if(!Q.hand.length) return false;
+        const typed = Q.hand.filter(c => this.def(c).type.toLowerCase() === st.type);
+        let useType = false;
+        if(typed.length) useType = await this.ask(o, {kind: 'yesno', prompt: 'Statt ' + st.n + ' Karten lieber ' + st.m + ' Aktionskarte abwerfen?', intent: 'discardEither', n: st.n, type: st.type});
+        if(useType && typed.length){
+          const pick = await this.ask(o, {kind: 'cards', prompt: 'Aktionskarte abwerfen', cards: typed.map(c => c.uid), ids: typed.map(c => c.id), min: 1, max: 1, intent: 'discard'});
+          const c = typed.find(x => x.uid === (pick || [])[0]) || typed[0];
+          Q.hand.splice(Q.hand.indexOf(c), 1); Q.discard.push(c); await this.emit({t: 'discard', p: o, uid: c.uid, id: c.id}); await this.trig('discard', {p: o, inst: c});
+        } else await this.discardChoose(o, st.n, ctx.src);
+        return true;
+      }
+      case 'mimChoice': {
+        const others = P.play.filter(c => this.isType(c, 'character') && (!ctx.src || c.uid !== ctx.src.uid));
+        let back = false;
+        if(others.length >= st.n) back = await this.ask(p, {kind: 'yesno', prompt: st.n + ' andere eigene Figuren auf die Hand nehmen? (Nein = diese Figur verbannen)', intent: 'mimChoice'});
+        if(!back){ if(ctx.src) await this.banish(ctx.src, {}); return true; }
+        const pick = await this.ask(p, {kind: 'target', prompt: st.n + ' eigene Figuren auf die Hand nehmen', options: others.map(c => c.uid), min: st.n, max: st.n, intent: 'help', op: 'toHand'});
+        const ts = others.filter(c => (pick || []).includes(c.uid)).slice(0, st.n);
+        while(ts.length < st.n) ts.push(others.find(c => !ts.includes(c)));
+        for(const t of ts) await this.step({op: 'toHand', sel: {mode: 'ref'}}, Object.assign({}, ctx, {last: [t]}));
+        return true;
+      }
+      case 'gainLoreDiscarded': { const c = this._costDiscard; if(!c) return false; await this.gainLore(p, this.def(c).lore || 0, ctx.src); return true; }
       case 'inkToHand': {
         if(!P.inkwell.length) return false;
         this.noUndo = true;
@@ -1033,6 +1084,11 @@ class Game {
         const hit = (!st.type || (st.type === 'song' ? d.sub.includes('song') : d.type.toLowerCase() === st.type)) && (!st.subtype || d.sub.includes(st.subtype));
         await this.emit({t: 'reveal', p, uid: c.uid, id: c.id, to: hit ? 'Hand' : (st.other === 'top' ? 'oben aufs Deck' : 'unter das Deck'), from: 'Deck'});
         P.deck.shift();
+        if(hit && st.play){
+          const go = st.may === false ? true : await this.ask(p, {kind: 'yesno', prompt: d.full + ' kostenlos ausspielen?', intent: 'playFree', id: c.id});
+          if(go){ P.hand.push(c); await this.playCard(p, c, {free: true}); if(st.exerted && this.zoneOf(c) === 'play') c.exerted = true; return true; }
+          P.deck.unshift(c); return false;
+        }
         if(hit) P.hand.push(c); else if(st.other === 'top') P.deck.unshift(c); else P.deck.push(c);
         return hit;
       }
@@ -1051,7 +1107,7 @@ class Game {
         await this.resolve(o.steps, Object.assign({}, ctx, {look: null}));
         return true;
       }
-      case 'nextCostRed': P.nextRed.push({n: st.n, what: st.what}); await this.emit({t: 'note', p, text: 'Die nächste Karte (' + st.what + ') kostet ' + st.n + ' weniger.'}); return true;
+      case 'nextCostRed': if(st.countChars){ const n = P.play.filter(c => this.isType(c, 'character')).length; if(!n) return false; P.nextRed.push({n, what: st.what}); await this.emit({t: 'note', p, text: 'Die nächste Figur kostet ' + n + ' weniger.'}); return true; } P.nextRed.push({n: st.n, what: st.what}); await this.emit({t: 'note', p, text: 'Die nächste Karte (' + st.what + ') kostet ' + st.n + ' weniger.'}); return true;
       case 'mill': for(let i = 0; i < st.n && P.deck.length; i++){ const c = P.deck.shift(); P.discard.push(c); await this.emit({t: 'discard', p, uid: c.uid, id: c.id, mill: true}); } return true;
       case 'inkFromHand': {
         const ok = P.hand.filter(c => c !== (ctx.src || {}));
@@ -1137,16 +1193,18 @@ class Game {
     }
     return true;
   }
-  async discardChoose(p, n, src, random){
-    const P = this.players[p];
-    for(let i = 0; i < n && P.hand.length; i++){
-      let c;
-      if(random) c = P.hand[Math.floor(this.rand() * P.hand.length)];
-      else { const pick = await this.ask(p, {kind: 'cards', prompt: 'Karte abwerfen', cards: P.hand.map(c => c.uid), ids: P.hand.map(c => c.id), min: 1, max: 1, intent: 'discard'}); c = P.hand.find(x => x.uid === (pick || [])[0]) || P.hand[0]; }
-      P.hand.splice(P.hand.indexOf(c), 1); P.discard.push(c);
+  async discardChoose(p, n, src, random, type){
+    const P = this.players[p]; let last = null;
+    const pool = () => type ? P.hand.filter(c => type === 'song' ? this.def(c).sub.includes('song') : this.def(c).type.toLowerCase() === type) : P.hand;
+    for(let i = 0; i < n && pool().length; i++){
+      let c; const H = pool();
+      if(random) c = H[Math.floor(this.rand() * H.length)];
+      else { const pick = await this.ask(p, {kind: 'cards', prompt: type ? 'Karte abwerfen (' + type + ')' : 'Karte abwerfen', cards: H.map(c => c.uid), ids: H.map(c => c.id), min: 1, max: 1, intent: 'discard'}); c = H.find(x => x.uid === (pick || [])[0]) || P.hand[0]; }
+      P.hand.splice(P.hand.indexOf(c), 1); P.discard.push(c); last = c;
       await this.emit({t: 'discard', p, uid: c.uid, id: c.id});
       await this.trig('discard', {p, inst: c});
     }
+    return last;
   }
 
   /* ---------- Manuelle Korrekturen (Werkzeugkasten) ---------- */
