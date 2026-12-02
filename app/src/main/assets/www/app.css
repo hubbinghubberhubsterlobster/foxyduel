@@ -16,6 +16,7 @@ h1{margin:6px 0 2px;font-size:30px;letter-spacing:.5px}
 h1 .fx{color:var(--acc)}
 h2{font-size:18px;margin:22px 0 10px}
 .sub{color:var(--tx2);font-size:13px}
+a.btn{text-decoration:none;color:inherit;display:inline-flex;align-items:center;justify-content:center}
 .btn{background:var(--bg3);border:1px solid var(--line);padding:11px 16px;border-radius:12px;font-weight:600}
 .btn.pri{background:var(--acc);border-color:var(--acc);color:#1b0d00}
 .btn.sm{padding:7px 11px;font-size:13px;border-radius:9px}
