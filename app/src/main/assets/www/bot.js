@@ -189,7 +189,8 @@ class Bot {
         items.sort((a, b) => defValue(b.d) - defValue(a.d));
         if(req.min === 0 && req.intent === 'discard' && /Tintenfass/.test(req.prompt || '')) return [items[items.length - 1].u];
         if(req.intent === 'discard') items.reverse();
-        return items.slice(0, Math.max(req.min, Math.min(1, req.max))).map(x => x.u);
+        // oppDiscard: wertvollste Gegnerkarte (Standard-Sortierung)
+        return items.slice(0, req.intent === 'discard' ? Math.max(req.min, 1) : Math.max(req.min, Math.min(req.max || 1, items.length))).map(x => x.u);
       }
       case 'manual': return true;
       case 'option': { const sc = req.steps.map(st => evalSteps(g, st, this.ownerOf(g, req), null)); return sc.indexOf(Math.max(...sc)); }

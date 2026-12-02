@@ -33,6 +33,8 @@ class Game {
     this.winner = null;
     this.mods = [];
     this.pflags = [];
+    this.delayed = [];
+    this.tempTrigs = [];
     this.dmgTurn = [0, 0];
     this.inChallenge = null;
     this.log = [];
@@ -89,11 +91,12 @@ class Game {
   }
   // Zustand für Rückgängig sichern / wiederherstellen (nur an Entscheidungspunkten im eigenen Zug)
   snapshot(){
-    return JSON.stringify({pflags: this.pflags, dmgTurn: this.dmgTurn, players: this.players, mods: this.mods, turn: this.turn, active: this.active, uidN: this.uidN, songsThisTurn: this.songsThisTurn, rngState: this.rngState, logLen: this.log.length, over: this.over, winner: this.winner});
+    return JSON.stringify({delayed: this.delayed.map(d => Object.assign({}, d, {ctx: {p: d.ctx.p, srcU: d.ctx.src && d.ctx.src.uid, lastU: (d.ctx.last || []).map(c => c.uid)}})), tempTrigs: this.tempTrigs, pflags: this.pflags, dmgTurn: this.dmgTurn, players: this.players, mods: this.mods, turn: this.turn, active: this.active, uidN: this.uidN, songsThisTurn: this.songsThisTurn, rngState: this.rngState, logLen: this.log.length, over: this.over, winner: this.winner});
   }
   restore(snap){
     const s = JSON.parse(snap);
-    this.players = s.players; this.mods = s.mods; this.pflags = s.pflags || []; this.dmgTurn = s.dmgTurn || [0, 0]; this.turn = s.turn; this.active = s.active; this.uidN = s.uidN;
+    this.players = s.players; this.mods = s.mods; this.pflags = s.pflags || []; this.tempTrigs = s.tempTrigs || [];
+    this.delayed = (s.delayed || []).map(d => Object.assign({}, d, {ctx: {p: d.ctx.p, src: d.ctx.srcU != null ? (this.find(d.ctx.srcU) || {}).inst : null, last: (d.ctx.lastU || []).map(u => (this.find(u) || {}).inst).filter(Boolean)}})); this.dmgTurn = s.dmgTurn || [0, 0]; this.turn = s.turn; this.active = s.active; this.uidN = s.uidN;
     this.songsThisTurn = s.songsThisTurn; this.rngState = s.rngState; this.over = s.over; this.winner = s.winner;
     this.log.length = s.logLen;
     this.noUndo = false;
@@ -131,6 +134,7 @@ class Game {
       case 'ink': return P.inkwell.length;
       case 'selfDamage': return src ? Math.floor(src.damage / (expr.per || 1)) : 0;
       case 'refDamage': return last && last[0] ? last[0].damage : 0;
+      case 'prev': return Math.floor((this._amount || 0) / (expr.per || 1));
       case 'count': return this.all().filter(c => this.matches(c, expr.sel, p, src)).length;
       case 'stat': { const t = expr.of === 'self' ? src : (last && last[0]); return t ? this.stat(t, expr.stat) : 0; }
     }
@@ -164,6 +168,10 @@ class Game {
     if(cond.minLore != null && P.lore < cond.minLore) return false;
     if(cond.hasUnder && !(inst && inst.under.length)) return false;
     if(cond.ownDamagedThisTurn && this.dmgTurn[p] !== this.turn) return false;
+    if(cond.playedActions != null && this.log.filter(e => e.t === 'play' && e.turn === this.turn && e.p === p && this.def(e.id).type === 'Action').length < cond.playedActions) return false;
+    if(cond.noSong && this.songsThisTurn > 0) return false;
+    if(cond.oppHasExerted && !this.players[this.opp(p)].play.some(c => c.exerted && this.isType(c, 'character'))) return false;
+    if(cond.haveHere && !(inst && P.play.some(c => c.loc === inst.uid && (!cond.subtypes || cond.subtypes.some(x => this.hasSub(this.def(c), x)))))) return false;
     if(cond.oppEmptyHand && this.players[this.opp(p)].hand.length > 0) return false;
     if(cond.minInk != null && P.inkwell.length < cond.minInk) return false;
     if(cond.oppMoreLore && !(this.players[this.opp(p)].lore > P.lore)) return false;
@@ -340,6 +348,9 @@ class Game {
   async endTurn(){
     const p = this.active;
     await this.trig('turnEnd', {p});
+    const due = this.delayed.filter(d => d.turn === this.turn); this.delayed = this.delayed.filter(d => d.turn !== this.turn);
+    for(const d of due){ await this.resolve(d.steps, Object.assign({}, d.ctx, {last: (d.ctx.last || []).filter(c => this.zoneOf(c) === 'play')})); if(this.over) return; }
+    this.tempTrigs = this.tempTrigs.filter(t => t.turn > this.turn);
     if(this.players[p].deck.length === 0 && !this.over) return this.lose(p, 'Deck leer');
     await this.emit({t: 'turnEnd', p});
   }
@@ -412,8 +423,16 @@ class Game {
         if(this.readyDry(c) && !this.has(c, 'cantQuest') && !this.has(c, 'reckless')) out.push({type: 'quest', uid: c.uid});
         if(!c.exerted && (c.dry || this.has(c, 'rush')) && !this.has(c, 'cantChallenge'))
           for(const t of this.challengeTargets(c)) out.push({type: 'challenge', uid: c.uid, target: t.uid});
-        for(const l of P.play) if(this.isType(l, 'location') && c.loc !== l.uid && (this.def(l).move || 0) <= ink)
-          out.push({type: 'move', uid: c.uid, loc: l.uid, cost: this.def(l).move || 0});
+        for(const l of P.play) if(this.isType(l, 'location') && c.loc !== l.uid){
+          let mc = this.def(l).move || 0;
+          for(const {src, a} of this.auras()){
+            if(src.owner !== p) continue;
+            if(a.moveRed && (!a.here || src.uid === l.uid)) mc -= a.moveRed;
+            if(a.moveFree && src.uid === l.uid && this.hasSub(d, a.moveFree)) mc = 0;
+          }
+          mc = Math.max(0, mc);
+          if(mc <= ink) out.push({type: 'move', uid: c.uid, loc: l.uid, cost: mc});
+        }
       }
       this.abilitiesOf(c).forEach((a, i) => {
         if(a.kind !== 'activated') return;
@@ -713,6 +732,15 @@ class Game {
   }
   hasSub(d, sub){ sub = sub.toLowerCase(); return d.sub.includes(sub) || d.sub.includes(sub.replace(/s$/, '')) || (sub === 'seven dwarfs' && d.sub.includes('seven dwarfs')); }
   async trig(ev, info){
+    for(const tt of this.tempTrigs.slice()){
+      if(tt.turn !== this.turn) continue;
+      const pseudo = {uid: -1, owner: tt.p, id: tt.srcId, usedThisTurn: {}};
+      if(!tt.specs.some(sp => this.specMatches(sp, pseudo, ev, info))) continue;
+      await this.group({kind: 'trigger', p: tt.p, uid: 0, id: tt.srcId, name: '', text: ''}, async () => {
+        await this.resolve(tt.steps, {src: null, p: tt.p, last: info.inst ? [info.inst] : [], other: info.other});
+      });
+      if(this.over) return;
+    }
     const order = [this.active, this.opp(this.active)];
     const subj = info.inst;
     const subjInPlay = subj && this.zoneOf(subj) === 'play';
@@ -768,6 +796,7 @@ class Game {
   }
   async resolve(steps, ctx){
     ctx.last = ctx.last || (ctx.other ? [ctx.other] : []);
+    if(!ctx.nested){ this._amount = 0; ctx.nested = true; }
     let prevDone = true;
     for(const st of steps){
       if(this.over) return;
@@ -789,26 +818,25 @@ class Game {
     const whoList = w => w === 'each' ? [p, o] : w === 'opp' ? [o] : w === 'otherOwner' ? [ctx.other ? ctx.other.owner : o] : w === 'refOwner' ? [ctx.last && ctx.last[0] ? ctx.last[0].owner : o] : [p];
     const N = st.nExpr ? this.count(st.nExpr, ctx.src, p, ctx.last) : st.n;
     switch(st.op){
-      case 'draw': for(const q of whoList(st.who)) await this.draw(q, N); return N > 0;
+      case 'draw': { const n1 = st.per ? (st.n || 1) * this.count(st.per, ctx.src, p, ctx.last) : N; for(const q of whoList(st.who)) await this.draw(q, n1); return n1 > 0; }
       case 'drawTo': { let any = false; for(const q of whoList(st.who)){ const n = st.n - this.players[q].hand.length; if(n > 0){ await this.draw(q, n); any = true; } } return any; }
-      case 'discard': for(const q of whoList(st.who)) await this.discardChoose(q, st.n, ctx.src, st.random); return true;
+      case 'discard': { let n0 = 0; for(const q of whoList(st.who)){ const h = this.players[q].hand.length; await this.discardChoose(q, st.n, ctx.src, st.random); n0 += h - this.players[q].hand.length; } this._amount = n0; return n0 > 0; }
       case 'discardHand': for(const q of whoList(st.who)){ const Q = this.players[q]; while(Q.hand.length){ const c = Q.hand.shift(); Q.discard.push(c); await this.emit({t: 'discard', p: q, uid: c.uid, id: c.id}); } } return true;
-      case 'gainLore': await this.gainLore(p, N, ctx.src); return N > 0;
-      case 'loseLore': await this.loseLore(o, st.n, ctx.src); return true;
-      case 'inkTop': { const c = P.deck.shift(); if(!c) return false; c.exerted = !!st.exerted; P.inkwell.push(c); await this.emit({t: 'inkEffect', p, uid: c.uid, id: c.id}); return true; }
+      case 'gainLore': { const n1 = st.per ? st.n * this.count(st.per, ctx.src, p, ctx.last) : N; await this.gainLore(p, n1, ctx.src); return n1 > 0; }
+      case 'loseLore': { const before = this.players[o].lore; await this.loseLore(o, st.per ? st.n * this.count(st.per, ctx.src, p, ctx.last) : st.n, ctx.src); this._amount = before - this.players[o].lore; return true; }
+      case 'inkTop': { let any = false; for(const q of whoList(st.who)){ const Q = this.players[q]; for(let i = 0; i < (st.n || 1); i++){ const c = Q.deck.shift(); if(!c) break; c.exerted = !!st.exerted; Q.inkwell.push(c); any = true; await this.emit({t: 'inkEffect', p: q, uid: c.uid, id: c.id}); } } return any; }
       case 'lookTop': { ctx.look = P.deck.splice(0, st.n); await this.emit({t: 'look', p, n: ctx.look.length, ids: ctx.look.map(c => c.id)}); return true; }
       case 'lookPick': {
-        const ok = (ctx.look || []).filter(c => { const d = this.def(c); if(st.type === 'song') return d.sub.includes('song'); if(st.type && d.type.toLowerCase() !== st.type) return false; if(st.subtype && !d.sub.includes(st.subtype)) return false; return true; });
+        const ok = (ctx.look || []).filter(c => { const d = this.def(c); if(st.type === 'song') return d.sub.includes('song'); if(st.type && d.type.toLowerCase() !== st.type) return false; if(st.subtype && !this.hasSub(d, st.subtype)) return false; if(st.kw && !d.kw[st.kw]) return false; if(st.maxCost != null && d.cost > st.maxCost) return false; return true; });
         if(!ok.length) return false;
-        const pick = await this.ask(p, {kind: 'cards', prompt: 'Karte auf die Hand nehmen', cards: ok.map(c => c.uid), ids: ok.map(c => c.id), min: st.may ? 0 : 1, max: 1});
+        const pick = await this.ask(p, {kind: 'cards', prompt: (st.max || 1) > 1 ? 'Bis zu ' + st.max + ' Karten auf die Hand nehmen' : 'Karte auf die Hand nehmen', cards: ok.map(c => c.uid), ids: ok.map(c => c.id), min: st.may || (st.max || 1) > 1 ? 0 : 1, max: st.max || 1});
         if(!pick || !pick.length) return false;
-        const c = ctx.look.find(x => x.uid === pick[0]); ctx.look.splice(ctx.look.indexOf(c), 1); P.hand.push(c);
-        await this.emit({t: 'reveal', p, uid: c.uid, id: c.id, to: 'Hand'});
+        for(const u of pick){ const c = ctx.look.find(x => x.uid === u); if(!c) continue; ctx.look.splice(ctx.look.indexOf(c), 1); P.hand.push(c); await this.emit({t: 'reveal', p, uid: c.uid, id: c.id, to: 'Hand'}); }
         return true;
       }
       case 'lookRest': { if(ctx.look){ if(st.top) P.deck.unshift(...ctx.look); else P.deck.push(...ctx.look); ctx.look = []; } return true; }
       case 'fromDiscard': {
-        const ok = P.discard.filter(c => { const d = this.def(c); if(st.type === 'song') return d.sub.includes('song'); if(st.type && d.type.toLowerCase() !== st.type) return false; if(st.subtype && !d.sub.includes(st.subtype)) return false; if(st.name && d.name.toLowerCase() !== st.name) return false; if(st.maxCost != null && d.cost > st.maxCost) return false; return true; });
+        const ok = P.discard.filter(c => { const d = this.def(c); if(st.type === 'song') return d.sub.includes('song'); if(st.type && d.type.toLowerCase() !== st.type) return false; if(st.subtype && !d.sub.includes(st.subtype)) return false; if(st.name && d.name.toLowerCase() !== st.name) return false; if(st.maxCost != null && d.cost > st.maxCost) return false; if(st.kw && !d.kw[st.kw]) return false; return true; });
         if(!ok.length) return false;
         const pick = await this.ask(p, {kind: 'cards', prompt: 'Karte aus der Ablage wählen', cards: ok.map(c => c.uid), ids: ok.map(c => c.id), min: 1, max: 1});
         if(!pick || !pick.length) return false;
@@ -818,7 +846,37 @@ class Game {
         return true;
       }
       case 'noop': return true;
+      case 'readyInk': for(const c of P.inkwell) c.exerted = false; await this.emit({t: 'note', p, text: 'Alle Karten im Tintenvorrat bereit'}); return true;
+      case 'discardShuffle': { const mv = P.discard.filter(c => { const d = this.def(c); if(st.type === 'song') return d.sub.includes('song'); if(st.type && d.type.toLowerCase() !== st.type) return false; if(st.subtype && !this.hasSub(d, st.subtype)) return false; return true; }); for(const c of mv){ P.discard.splice(P.discard.indexOf(c), 1); P.deck.push(c); } this.shuffle(P.deck); await this.emit({t: 'note', p, text: mv.length + ' Karte(n) aus der Ablage ins Deck gemischt'}); return mv.length > 0; }
+      case 'handDisrupt': {
+        const O = this.players[o];
+        await this.emit({t: 'note', p, text: 'Hand des Gegners: ' + O.hand.map(c => this.def(c).full).join(', ')});
+        this.noUndo = true;
+        const f = st.filter, ok = O.hand.filter(c => { const d = this.def(c), t = d.type.toLowerCase(), song = d.sub.includes('song'); if(f === 'song') return song; if(f === 'non-song') return !song; if(f.startsWith('non-')) return t !== f.slice(4); return t === f; });
+        if(!ok.length) return false;
+        const pick = await this.ask(p, {kind: 'cards', prompt: 'Karte wählen, die der Gegner abwirft', cards: ok.map(c => c.uid), ids: ok.map(c => c.id), min: 1, max: 1, intent: 'oppDiscard'});
+        const c = ok.find(x => x.uid === (pick || [])[0]) || ok[0];
+        O.hand.splice(O.hand.indexOf(c), 1); O.discard.push(c);
+        await this.emit({t: 'discard', p: o, uid: c.uid, id: c.id}); await this.trig('discard', {p: o, inst: c});
+        return true;
+      }
       case 'seq': { await this.resolve(st.steps, ctx); return true; }
+      case 'delayed': this.delayed.push({turn: this.turn, steps: st.steps, ctx: {p, src: ctx.src, last: (ctx.last || []).slice()}}); return true;
+      case 'tempTrigger': this.tempTrigs.push({p, turn: this.turn, specs: st.specs, steps: st.steps, srcId: ctx.src && ctx.src.id}); return true;
+      case 'lookScry': {
+        const top = ctx.look || []; if(!top.length) return false;
+        const pick = await this.ask(p, {kind: 'cards', prompt: 'Welche Karte kommt oben aufs Deck? (Rest unter das Deck)', cards: top.map(c => c.uid), ids: top.map(c => c.id), min: 1, max: 1});
+        const keep = top.filter(c => (pick || []).includes(c.uid)), rest = top.filter(c => !keep.includes(c));
+        P.deck.unshift(...keep); P.deck.push(...rest); ctx.look = []; return true;
+      }
+      case 'discardToDeck': {
+        const all = this.players[0].discard.concat(this.players[1].discard); if(!all.length) return false;
+        const pick = await this.ask(p, {kind: 'cards', prompt: 'Karte aus einer Ablage wählen', cards: all.map(c => c.uid), ids: all.map(c => c.id), min: st.may ? 0 : 1, max: 1});
+        const c = all.find(x => x.uid === (pick || [])[0]); if(!c) return false;
+        const Q = this.players[c.owner]; Q.discard.splice(Q.discard.indexOf(c), 1);
+        if(st.bottom) Q.deck.push(c); else { Q.deck.push(c); this.shuffle(Q.deck); }
+        await this.emit({t: 'toDeck', p: c.owner, uid: c.uid, id: c.id}); return true;
+      }
       case 'choose': { const ts = await this.targets(st.sel, ctx, {op: 'choose'}); if(!ts.length) return false; ctx.last = ts; return true; }
       case 'pflag': { const q = st.who === 'opp' ? o : p; this.pflags.push(Object.assign({p: q, flag: st.flag}, this.durUntil(st.dur, q, p))); await this.emit({t: 'note', p, text: (q === p ? 'Du' : 'Gegner') + ': ' + ({cantPlay_action: 'keine Aktionen', cantPlay_song: 'keine Lieder', cantPlay_item: 'keine Gegenstände', cantPlay_character: 'keine Figuren'})[st.flag] + ' spielbar'}); return true; }
       case 'freeMove': {
@@ -933,9 +991,17 @@ class Game {
     ctx.last = ts;
     for(const t of ts){
       if(this.over) return true;
+      if(st.alt){
+        const d = this.def(t), f = st.alt.filter;
+        if((f.name && d.name.toLowerCase() === f.name) || (f.subtype && this.hasSub(d, f.subtype))){
+          const alt = Object.assign({}, st.alt.step); if(alt.sel && (alt.sel.mode === 'self' || alt.sel.mode === 'ref')) alt.sel = {mode: 'ref'};
+          await this.step(alt, Object.assign({}, ctx, {last: [t]}));
+          continue;
+        }
+      }
       switch(st.op){
-        case 'damage': await this.damage(t, st.nExpr ? this.count(st.nExpr, ctx.src, p, ctx.last) : st.n, {counters: st.counters, src: ctx.src}); break;
-        case 'heal': { const n = Math.min(t.damage, st.n); t.damage -= n; if(n){ await this.emit({t: 'heal', p: t.owner, uid: t.uid, id: t.id, n}); await this.trig('heal', {p, inst: t, n}); } break; }
+        case 'damage': await this.damage(t, st.nExpr ? this.count(st.nExpr, ctx.src, p, ctx.last) : st.per ? st.n * this.count(st.per, ctx.src, p, ctx.last) : st.n, {counters: st.counters, src: ctx.src}); break;
+        case 'heal': { const n = Math.min(t.damage, st.per ? st.n * this.count(st.per, ctx.src, p, ctx.last) : st.n); t.damage -= n; this._amount = (this._amount || 0) + n; if(n){ await this.emit({t: 'heal', p: t.owner, uid: t.uid, id: t.id, n}); await this.trig('heal', {p, inst: t, n}); } break; }
         case 'banish': await this.banish(t, {}); break;
         case 'toHand': { const from = this.takeOut(t); this.players[t.owner].hand.push(t); await this.emit({t: 'toHand', p: t.owner, uid: t.uid, id: t.id}); if(from === 'play'){ await this.trig('returnedToHand', {p: t.owner, inst: t}); await this.trig('leavesPlay', {p: t.owner, inst: t}); } break; }
         case 'toDeckBottom': { const from = this.takeOut(t); this.players[t.owner].deck.push(t); await this.emit({t: 'toDeck', p: t.owner, uid: t.uid, id: t.id}); if(from === 'play') await this.trig('leavesPlay', {p: t.owner, inst: t}); break; }
