@@ -171,6 +171,8 @@ class Game {
     if(cond.playedActions != null && this.log.filter(e => e.t === 'play' && e.turn === this.turn && e.p === p && this.def(e.id).type === 'Action').length < cond.playedActions) return false;
     if(cond.noSong && this.songsThisTurn > 0) return false;
     if(cond.oppHasExerted && !this.players[this.opp(p)].play.some(c => c.exerted && this.isType(c, 'character'))) return false;
+    if(cond.oppHasDamaged && !this.players[this.opp(p)].play.some(c => c.damage > 0 && this.isType(c, 'character'))) return false;
+    if(cond.anySubInPlay && !this.all().some(c => cond.anySubInPlay.some(x => this.hasSub(this.def(c), x)))) return false;
     if(cond.haveHere && !(inst && P.play.some(c => c.loc === inst.uid && (!cond.subtypes || cond.subtypes.some(x => this.hasSub(this.def(c), x)))))) return false;
     if(cond.oppEmptyHand && this.players[this.opp(p)].hand.length > 0) return false;
     if(cond.minInk != null && P.inkwell.length < cond.minInk) return false;
@@ -214,6 +216,7 @@ class Game {
       for(const a of d.abil){
         if(a.kind !== 'static' || !a.ok) continue;
         if(!this.condOk(a.cond, src, src.owner)) continue;
+        if(a.unless && this.condOk(a.unless, src, src.owner)) continue;
         out.push({src, a});
       }
     }
@@ -403,6 +406,7 @@ class Game {
       const cost = this.costOf(c, p);
       const locked = this.pflag(p, 'cantPlay_' + d.type.toLowerCase()) || (d.sub.includes('song') && this.pflag(p, 'cantPlay_song'));
       if(locked) continue;
+      if(d.abil.some(a => a.playReq && !this.condOk(a.playReq, c, p))) continue;
       if(cost <= ink) out.push({type: 'play', uid: c.uid, cost});
       if(d.type === 'Character' && d.kw.shift && d.kw.shift.cost != null && d.kw.shift.cost <= ink){
         for(const t of P.play) if(this.isType(t, 'character') && (d.kw.shift.universal || this.def(t).name === d.name) && t.uid !== c.uid)
@@ -440,6 +444,7 @@ class Game {
         if(cost.exert && (c.exerted || (d.type === 'Character' && !c.dry))) return;
         if(cost.ink > ink) return;
         if(cost.discard > P.hand.length) return;
+        if(cost.banishOther && !P.play.some(o => o.uid !== c.uid && this.isType(o, cost.banishOther))) return;
         if(cost.exertOther && P.play.filter(o => o.uid !== c.uid && !o.exerted && this.isType(o, cost.exertOther) && (cost.exertOther !== 'character' || o.dry)).length < 1) return;
         out.push({type: 'activate', uid: c.uid, idx: i, cost: cost.ink});
       });
@@ -512,6 +517,12 @@ class Game {
         if(ab.cost.exert) inst.exerted = true;
         await this.payInk(p, ab.cost.ink);
         if(ab.cost.discard) await this.discardChoose(p, ab.cost.discard, inst);
+        if(ab.cost.banishOther){
+          const opts = P.play.filter(o => o.uid !== inst.uid && this.isType(o, ab.cost.banishOther));
+          const pick = await this.ask(p, {kind: 'target', prompt: 'Kosten: eine eigene Karte verbannen', options: opts.map(o => o.uid), min: 1, max: 1, intent: 'harm', op: 'payBanish'});
+          const t = opts.find(o => o.uid === (pick || [])[0]) || opts[0];
+          if(t) await this.banish(t, {});
+        }
         if(ab.cost.exertOther){
           const opts = P.play.filter(o => o.uid !== inst.uid && !o.exerted && this.isType(o, ab.cost.exertOther) && (ab.cost.exertOther !== 'character' || o.dry));
           const pick = await this.ask(p, {kind: 'target', prompt: 'Kosten: eine eigene Karte erschöpfen', options: opts.map(o => o.uid), min: 1, max: 1, intent: 'help', op: 'payExert'});
@@ -822,7 +833,7 @@ class Game {
       case 'drawTo': { let any = false; for(const q of whoList(st.who)){ const n = st.n - this.players[q].hand.length; if(n > 0){ await this.draw(q, n); any = true; } } return any; }
       case 'discard': { let n0 = 0; for(const q of whoList(st.who)){ const h = this.players[q].hand.length; await this.discardChoose(q, st.n, ctx.src, st.random); n0 += h - this.players[q].hand.length; } this._amount = n0; return n0 > 0; }
       case 'discardHand': for(const q of whoList(st.who)){ const Q = this.players[q]; while(Q.hand.length){ const c = Q.hand.shift(); Q.discard.push(c); await this.emit({t: 'discard', p: q, uid: c.uid, id: c.id}); } } return true;
-      case 'gainLore': { const n1 = st.per ? st.n * this.count(st.per, ctx.src, p, ctx.last) : N; await this.gainLore(p, n1, ctx.src); return n1 > 0; }
+      case 'gainLore': { const n1 = st.per ? st.n * this.count(st.per, ctx.src, p, ctx.last) : N; for(const q of whoList(st.who || 'self')) await this.gainLore(q, n1, ctx.src); return n1 > 0; }
       case 'loseLore': { const before = this.players[o].lore; await this.loseLore(o, st.per ? st.n * this.count(st.per, ctx.src, p, ctx.last) : st.n, ctx.src); this._amount = before - this.players[o].lore; return true; }
       case 'inkTop': { let any = false; for(const q of whoList(st.who)){ const Q = this.players[q]; for(let i = 0; i < (st.n || 1); i++){ const c = Q.deck.shift(); if(!c) break; c.exerted = !!st.exerted; Q.inkwell.push(c); any = true; await this.emit({t: 'inkEffect', p: q, uid: c.uid, id: c.id}); } } return any; }
       case 'lookTop': { ctx.look = P.deck.splice(0, st.n); await this.emit({t: 'look', p, n: ctx.look.length, ids: ctx.look.map(c => c.id)}); return true; }
