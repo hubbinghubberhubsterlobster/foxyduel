@@ -29,6 +29,7 @@ function cardHTML(inst, opt = {}){
   const img = imgOf(d);
   const cls = ['card'];
   if(img) cls.push('has-img');
+  if(d.type === 'Location') cls.push('land');
   if(inPlay && d.type === 'Character' && !inst.dry) cls.push('dry');
   if(opt.cls) cls.push(opt.cls);
   let stats = '';
@@ -58,7 +59,8 @@ function slotHTML(inst, opt = {}){
   const g = UI.game;
   let loc = '';
   if(g && opt.play && inst.loc){ const f = g.find(inst.loc); if(f) loc = `<div class="locmark">📍${esc(shortNm(f.inst))}</div>`; }
-  return `<div class="slot ${opt.play && inst.exerted ? 'ex' : ''}" ${inst.uid ? `data-t="${inst.uid}"` : ''}>${cardHTML(inst, opt)}${loc}</div>`;
+  const isLoc = D(inst) && D(inst).type === 'Location';
+  return `<div class="slot ${isLoc ? 'loc' : ''} ${opt.play && inst.exerted && !isLoc ? 'ex' : ''}" ${inst.uid ? `data-t="${inst.uid}"` : ''}>${cardHTML(inst, opt)}${loc}</div>`;
 }
 
 /* ---------- Toasts & Banner ---------- */
@@ -604,6 +606,8 @@ function renderGame(){
   };
   const zone = (P, filter) => { const list = P.play.filter(filter); return list.length ? list.map(c => slotHTML(c, {play: true, cls: deco(c, 'play')})).join('') : '<span class="empty">—</span>'; };
   const isChar = c => g.isType(c, 'character');
+  // Gegenstände und Orte seitlich neben den Figuren (wie am Tisch)
+  const sideZone = P => { const list = P.play.filter(c => !g.isType(c, 'character')); return list.length ? `<div class="side"><span class="sidelbl">Gegenstände &amp; Orte</span><div class="sidecards">${list.map(c => slotHTML(c, {play: true, cls: deco(c, 'play')})).join('')}</div></div>` : ''; };
   const notChar = c => !g.isType(c, 'character');
   const loreBar = P => `<div class="lorebar" data-z="${P.id === OP ? 'op' : 'me'}-lorebar"><div class="bar"><i style="width:${Math.min(100, P.lore / RULES.WIN_LORE * 100)}%;background:var(--lore)"></i></div></div>`;
   const inkTxt = P => `💧${P.inkwell.filter(c => !c.exerted).length}/${P.inkwell.length}`;
@@ -617,8 +621,7 @@ function renderGame(){
     <div class="ptop"><span class="who">🤖 Bot</span><span class="lore" data-z="op-lore">${op.lore}◊</span>${loreBar(op)}<span class="pill" data-z="op-hand">✋${op.hand.length}</span><span class="pill">${inkTxt(op)}</span><span class="pill" data-z="op-deck">🂠${op.deck.length}</span><span class="pill" onclick="showPile(${OP})">🗑${op.discard.length}</span></div>
     <div class="field">
       ${inkRow(op, true)}
-      <div class="zone small">${zone(op, notChar)}</div>
-      <div class="zone">${zone(op, isChar)}</div>
+      <div class="zone row2">${zone(op, isChar)}${sideZone(op)}</div>
       <div class="mid">
         <span class="turn ${g.active === ME ? 'me' : 'op'}">${g.over ? 'Ende' : g.active === ME ? 'Dein Zug' : 'Gegner'} · ${Math.ceil(g.turn / 2) || 1}</span>
         <span class="tick" onclick="showLog()">${last ? (ICON[last.t] || '•') + ' ' + esc(evText(last)) : ''}</span>
@@ -627,8 +630,7 @@ function renderGame(){
         <button class="iconbtn ${UI.tool ? 'on' : ''}" onclick="UI.tool=!UI.tool;renderGame()" title="Werkzeugkasten">🔧</button>
         <button class="iconbtn" onclick="gameMenu()">☰</button>
       </div>
-      <div class="zone">${zone(me, isChar)}</div>
-      <div class="zone small">${zone(me, notChar)}</div>
+      <div class="zone row2">${zone(me, isChar)}${sideZone(me)}</div>
       ${inkRow(me, false)}
     </div>
     ${prompt}
@@ -883,6 +885,7 @@ function hoverShow(cardEl, x){
     const big = imgOf(d, true);
     let extra = '';
     if(play && d.type === 'Character') extra = `<div class="kwl"><span class="pill">⚔ ${g.str(inst)}</span><span class="pill">🛡 ${g.wp(inst)}</span><span class="pill">◊ ${g.loreOf(inst)}</span>${inst.damage ? `<span class="pill" style="background:var(--bad)">Schaden ${inst.damage}</span>` : ''}</div>`;
+    hoverEl.classList.toggle('land', d.type === 'Location');
     hoverEl.innerHTML = `<div class="hv-card">${big ? `<img src="${esc(big)}" onerror="this.replaceWith(document.createRange().createContextualFragment(this.dataset.fb))" data-fb="${esc(cardHTML(inst, {play}))}">` : cardHTML(inst, {play})}</div>
       <div class="hv-txt"><b>${esc(nm(inst))}</b>${extra}${big ? '' : `<div style="white-space:pre-wrap">${esc(txtOf(d))}</div>`}${d.auto ? '' : '<div class="sub">✋ teilweise von Hand</div>'}</div>`;
   }

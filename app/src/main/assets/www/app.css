@@ -200,3 +200,21 @@ label.f{display:block;font-size:12px;color:var(--tx2);margin:10px 0 4px}
 .zone.ink .inklbl{margin-left:auto}
 .sheet.wide{max-width:1100px}
 .pilegrid{--cw:min(26vw,120px);--ch:calc(var(--cw)*1.4)}
+
+/* Figuren + seitliche Gegenstände/Orte in einer Reihe */
+.zone{flex-shrink:0}
+.zone.row2{gap:max(6px,1vw)}
+.zone.row2 .side{display:flex;flex-direction:column;align-items:flex-start;gap:3px;margin-left:max(10px,2vw);padding-left:max(10px,1.5vw);border-left:1px dashed #3a4370;flex:none;
+  --cw:max(42px, calc(min(15.5vw, 11.5vh, 170px) * .78));--ch:calc(var(--cw) * 1.4)}
+.zone.row2 .sidelbl{font-size:10px;letter-spacing:.5px;text-transform:uppercase;color:#6b74a8}
+.zone.row2 .sidecards{display:flex;gap:6px;align-items:center}
+.zone.row2 .slot.ex{margin:0 2px}
+
+/* Orte im Querformat */
+.slot.loc{width:var(--ch);height:var(--cw)}
+.card.land{width:var(--ch);height:var(--cw)}
+.card.land .cf .nm{margin-top:0;margin-left:calc(var(--cw)*.3)}
+.card.land .cf .vr{margin-left:calc(var(--cw)*.3)}
+#spot .big:has(.card.land),#spot .mini:has(.card.land),.cardgrid .slot:has(.card.land){width:var(--ch);height:var(--cw)}
+#hover.land{width:min(500px,40vw)}
+#hover.land .hv-card{--cw:min(500px,40vw);--ch:calc(var(--cw)/1.4);width:var(--cw);height:var(--ch)}
