@@ -351,6 +351,7 @@ class Game {
         if(cost.exert && (c.exerted || (d.type === 'Character' && !c.dry))) return;
         if(cost.ink > ink) return;
         if(cost.discard > P.hand.length) return;
+        if(cost.exertOther && P.play.filter(o => o.uid !== c.uid && !o.exerted && this.isType(o, cost.exertOther) && (cost.exertOther !== 'character' || o.dry)).length < 1) return;
         out.push({type: 'activate', uid: c.uid, idx: i, cost: cost.ink});
       });
       if(d.kw.boost && !c.usedThisTurn.boost && d.kw.boost <= ink && P.deck.length) out.push({type: 'boost', uid: c.uid, cost: d.kw.boost});
@@ -405,6 +406,12 @@ class Game {
         if(ab.cost.exert) inst.exerted = true;
         await this.payInk(p, ab.cost.ink);
         if(ab.cost.discard) await this.discardChoose(p, ab.cost.discard, inst);
+        if(ab.cost.exertOther){
+          const opts = P.play.filter(o => o.uid !== inst.uid && !o.exerted && this.isType(o, ab.cost.exertOther) && (ab.cost.exertOther !== 'character' || o.dry));
+          const pick = await this.ask(p, {kind: 'target', prompt: 'Kosten: eine eigene Karte erschöpfen', options: opts.map(o => o.uid), min: 1, max: 1, intent: 'help', op: 'payExert'});
+          const t = opts.find(o => o.uid === (pick || [])[0]) || opts[0];
+          if(t){ t.exerted = true; await this.emit({t: 'exert', p, uid: t.uid, id: t.id, why: 'Kosten'}); }
+        }
         await this.emit({t: 'activate', p, uid: inst.uid, id: inst.id, name: ab.name, text: ab.text});
         if(ab.cost.banishSelf) await this.banish(inst, {});
         await this.resolve(ab.steps, {src: inst, p, text: ab.text, ok: ab.ok});
@@ -710,7 +717,9 @@ class Game {
         if(!ok.length) return false;
         const pick = await this.ask(p, {kind: 'cards', prompt: 'Kostenlos ausspielen', cards: ok.map(c => c.uid), ids: ok.map(c => c.id), min: st.may ? 0 : 1, max: 1});
         if(!pick || !pick.length) return false;
-        await this.playCard(p, ok.find(c => c.uid === pick[0]), {free: true});
+        const played = ok.find(c => c.uid === pick[0]);
+        await this.playCard(p, played, {free: true});
+        if(this.zoneOf(played) === 'play') ctx.last = [played];
         return true;
       }
       case 'moveDamage': {
@@ -735,7 +744,7 @@ class Game {
       }
       case 'manual': {
         await this.emit({t: 'manual', p, uid: ctx.src && ctx.src.uid, id: ctx.src && ctx.src.id, text: st.text, full: ctx.text});
-        await this.ask(p, {kind: 'manual', text: st.text, full: ctx.text, src: ctx.src && ctx.src.uid});
+        await this.ask(p, {kind: 'manual', text: st.text, full: ctx.text, src: ctx.src && ctx.src.uid, srcId: ctx.src && ctx.src.id});
         return true;
       }
     }

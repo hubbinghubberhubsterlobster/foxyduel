@@ -207,7 +207,7 @@ async function startGame(){
   UI.game = g; UI.screen = 'game';
   renderGame();
   try { await g.start(); }
-  catch(e){ console.error(e); toast('Fehler: ' + e.message, 6000); }
+  catch(e){ console.error(e); openOverlay(`<div class="sheet center"><h3>⚠️ Fehler im Spielablauf</h3><p class="sub">${esc(e.message)}</p><div class="acts"><button class="btn pri" onclick="closeOverlay();startGame()">Neues Spiel</button><button class="btn" onclick="closeOverlay();UI.game=null;go('home')">Menü</button></div></div>`, true); }
 }
 
 /* ---------- Ereignis-Texte ---------- */
@@ -222,7 +222,7 @@ function evText(ev){
     case 'drawFail': return who + ' kann nicht ziehen – Deck leer.';
     case 'ink': return (ev.p === ME ? 'Du legst ' : 'Gegner legt ') + n(ev.id) + ' ins Tintenfass.';
     case 'inkEffect': return n(ev.id) + ' wandert ins Tintenfass.';
-    case 'play': return who + (ev.p === ME ? ' spielst ' : ' spielt ') + n(ev.id) + (ev.sung ? ' (gesungen von ' + ev.sung.map(u => n(g.find(u).inst.id)).join(', ') + ')' : ' für ' + D(ev.id).cost + ' Tinte') + '.';
+    case 'play': return who + (ev.p === ME ? ' spielst ' : ' spielt ') + n(ev.id) + (ev.sung ? ' (gesungen von ' + ev.sung.map(u => { const f = g.find(u); return f ? n(f.inst.id) : '?'; }).join(', ') + ')' : ' für ' + D(ev.id).cost + ' Tinte') + '.';
     case 'shift': return who + (ev.p === ME ? ' spielst ' : ' spielt ') + n(ev.id) + ' per Gestaltwandel auf ' + n(ev.ontoId) + '.';
     case 'quest': return n(ev.id) + ' questet: +' + ev.lore + ' Legende.';
     case 'lore': return who + (ev.p === ME ? ' hast ' : ' hat ') + 'jetzt ' + ev.total + ' Legende (+' + ev.n + ').';
@@ -592,7 +592,8 @@ function showChoice(){
 const _humanChoose = Human.choose;
 Human.choose = function(req, g){
   if(req.kind === 'manual'){
-    const d = req.src ? D(g.find(req.src).inst) : null;
+    const f = req.src ? g.find(req.src) : null;
+    const d = req.srcId != null ? D(req.srcId) : (f ? D(f.inst) : null);
     UI.tool = true;
     setTimeout(() => openOverlay(`<div class="sheet"><h3>✋ Effekt von Hand ausführen</h3>
       ${d ? `<div class="sub">${esc(nm(d))}</div><p style="white-space:pre-wrap">${esc(txtOf(d))}</p>` : ''}

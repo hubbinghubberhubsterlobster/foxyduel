@@ -302,8 +302,14 @@ function parseEffect(text){
       else { ok = false; steps.push({op: 'manual', text: part}); }
     }
   }
-  // Pronomen auf das vorherige Ziel beziehen
-  return {steps, ok};
+  // aufeinanderfolgende unerkannte Teile zu einer Hand-Auflösung zusammenfassen
+  const merged = [];
+  for(const st of steps){
+    const prev = merged[merged.length - 1];
+    if(st.op === 'manual' && prev && prev.op === 'manual'){ prev.text += '. ' + st.text; continue; }
+    merged.push(st);
+  }
+  return {steps: merged, ok};
 }
 
 /* ---------------- Trigger ---------------- */
@@ -393,13 +399,14 @@ function parseStatic(text){
 /* ---------------- Aktivierte Fähigkeiten ---------------- */
 function parseCosts(c){
   const t = clean(Array.isArray(c) ? c.join(', ') : c);
-  const out = {exert: false, ink: 0, banishSelf: false, discard: 0, ok: true};
+  const out = {exert: false, ink: 0, banishSelf: false, discard: 0, exertOther: null, ok: true};
   for(const part of t.split(/,\s*|\s+and\s+/)){
     const p = part.trim(); let m;
     if(!p) continue;
     if(p === '{e}') out.exert = true;
     else if((m = p.match(/^(\d+) \{i\}$/))) out.ink += +m[1];
     else if(/^banish this (item|character|location)$/.test(p)) out.banishSelf = true;
+    else if((m = p.match(/^\{e\} (?:one of your|another of your|an?) (?:other )?(character|item)s?(?: of yours)?$/))) out.exertOther = m[1];
     else if((m = p.match(new RegExp('^(?:choose and )?discard ' + W + ' cards?$')))) out.discard += num(m[1]);
     else out.ok = false;
   }
