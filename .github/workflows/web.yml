@@ -33,6 +33,9 @@ jobs:
           cp -r app/src/main/assets/www/* site/
       - name: Kartendaten laden
         run: node tools/build-data.mjs app/src/main/assets/www site/data
+      - name: Diagnose mit echten Karten
+        continue-on-error: true
+        run: timeout 600 node tools/sim-real.mjs app/src/main/assets/www site/data/cards.json 60
       - name: Abdeckung anzeigen
         run: |
           head -1 site/data/coverage.txt >> $GITHUB_STEP_SUMMARY
