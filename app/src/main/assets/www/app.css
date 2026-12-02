@@ -186,3 +186,16 @@ label.f{display:block;font-size:12px;color:var(--tx2);margin:10px 0 4px}
 
 /* Legende-Animation */
 .lorefly{position:fixed;z-index:80;pointer-events:none;font-weight:900;font-size:26px;color:var(--lore);text-shadow:0 0 12px #f2c94caa,0 2px 6px #000;white-space:nowrap}
+
+/* Ablagestapel */
+.zone.ink .pile{margin-left:auto;display:flex;align-items:center;gap:8px;cursor:pointer;padding:2px 6px;border-radius:10px;flex:none}
+.zone.ink .pile:hover{background:#ffffff10}
+.zone.ink .pilecard{position:relative;width:var(--cw);height:var(--ch);flex:none}
+.zone.ink .pilecard .card{position:relative;box-shadow:2px 2px 0 #0a0d1c,4px 4px 0 #1b2147,0 2px 8px #000a}
+.zone.ink .pempty{display:grid;place-items:center;border:1px dashed #3a4370;background:transparent;color:#55608f;box-shadow:none!important}
+.zone.ink .pilelbl{font-size:11px;color:var(--tx2);line-height:1.2;text-align:left}
+.zone.ink .pilelbl b{font-size:15px;color:var(--tx)}
+.zone.ink{justify-content:flex-start}
+.zone.ink .inklbl{margin-left:auto}
+.sheet.wide{max-width:1100px}
+.pilegrid{--cw:min(26vw,120px);--ch:calc(var(--cw)*1.4)}

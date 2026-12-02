@@ -608,7 +608,7 @@ function renderGame(){
   else if(UI.mode) prompt = `<div class="prompt"><span class="grow">🎯 ${esc(UI.mode.prompt)}</span><button class="btn sm" onclick="UI.mode=null;renderGame()">Abbrechen</button></div>`;
   const last = [...g.log].reverse().find(e => !['groupStart', 'groupEnd'].includes(e.t)) || null;
   $('#app').innerHTML = `<div class="game">
-    <div class="ptop"><span class="who">🤖 Bot</span><span class="lore" data-z="op-lore">${op.lore}◊</span>${loreBar(op)}<span class="pill" data-z="op-hand">✋${op.hand.length}</span><span class="pill">${inkTxt(op)}</span><span class="pill" data-z="op-deck">🂠${op.deck.length}</span><span class="pill" data-z="op-discard" onclick="showPile(${OP})">🗑${op.discard.length}</span></div>
+    <div class="ptop"><span class="who">🤖 Bot</span><span class="lore" data-z="op-lore">${op.lore}◊</span>${loreBar(op)}<span class="pill" data-z="op-hand">✋${op.hand.length}</span><span class="pill">${inkTxt(op)}</span><span class="pill" data-z="op-deck">🂠${op.deck.length}</span><span class="pill" onclick="showPile(${OP})">🗑${op.discard.length}</span></div>
     <div class="field">
       ${inkRow(op, true)}
       <div class="zone small">${zone(op, notChar)}</div>
@@ -626,7 +626,7 @@ function renderGame(){
       ${inkRow(me, false)}
     </div>
     ${prompt}
-    <div class="pbot"><span class="who">🦊 Du</span><span class="lore" data-z="me-lore">${me.lore}◊</span>${loreBar(me)}<span class="pill">${inkTxt(me)}</span><span class="pill" data-z="me-deck">🂠${me.deck.length}</span><span class="pill" data-z="me-discard" onclick="showPile(${ME})">🗑${me.discard.length}</span></div>
+    <div class="pbot"><span class="who">🦊 Du</span><span class="lore" data-z="me-lore">${me.lore}◊</span>${loreBar(me)}<span class="pill">${inkTxt(me)}</span><span class="pill" data-z="me-deck">🂠${me.deck.length}</span><span class="pill" onclick="showPile(${ME})">🗑${me.discard.length}</span></div>
     <div class="hand">${me.hand.map(c => slotHTML(c, {cls: deco(c, 'hand')})).join('') || '<span class="empty sub">Keine Handkarten</span>'}</div>
     <div class="actions">
       <button class="btn pri" ${myTurn && !UI.mode ? '' : 'disabled'} onclick="endTurn()">Zug beenden</button>
@@ -646,7 +646,11 @@ function inkRow(P, isOpp){
     const open = isOpp && g.active === OP && c.inkedTurn === g.turn;
     return `<div class="slot ${c.exerted ? 'ex' : ''}" data-t="${c.uid}">${open ? cardHTML(c, {cls: 'inked'}) : '<div class="card back"></div>'}</div>`;
   }).join('');
-  return `<div class="zone ink ${isOpp ? 'opp' : 'me'}"><span class="inklbl">💧 ${ready}/${P.inkwell.length}</span>${cards || '<span class="empty">Tintenvorrat leer</span>'}</div>`;
+  const top = P.discard[P.discard.length - 1];
+  const pile = `<div class="pile" data-z="${isOpp ? 'op' : 'me'}-discard" onclick="event.stopPropagation();showPile(${P.id})" title="Ablage ansehen">
+    <div class="pilecard">${top ? cardHTML({uid: 0, id: top.id, under: []}) : '<div class="card pempty">🗑</div>'}</div>
+    <div class="pilelbl">Ablage<br><b>${P.discard.length}</b></div></div>`;
+  return `<div class="zone ink ${isOpp ? 'opp' : 'me'}"><span class="inklbl">💧 ${ready}/${P.inkwell.length}</span>${cards || '<span class="empty">Tintenvorrat leer</span>'}${pile}</div>`;
 }
 function toolHTML(){
   return `<div class="tool"><b style="font-size:12px">🔧 Werkzeug</b>
@@ -750,11 +754,15 @@ function showDetail(inst){
     <div class="acts"><button class="btn" onclick="closeOverlay()">Schließen</button></div></div>`);
 }
 function showPile(p){
-  const P = UI.game.players[p];
-  openOverlay(`<div class="sheet"><h3>Ablage ${p === ME ? '(du)' : '(Gegner)'} – ${P.discard.length}</h3>
-    <div class="cardgrid">${P.discard.slice().reverse().map(c => slotHTML(c)).join('') || '<span class="sub">leer</span>'}</div>
-    <div class="acts"><button class="btn" onclick="closeOverlay()">Schließen</button></div></div>`);
-  bindOverlayCards();
+  const g = UI.game; if(!g) return;
+  const P = g.players[p];
+  const list = P.discard.slice().reverse();
+  const cnt = {}; for(const c of P.discard){ const t = D(c).type; cnt[t] = (cnt[t] || 0) + 1; }
+  const tn = {Character: 'Figuren', Action: 'Aktionen', Item: 'Gegenstände', Location: 'Orte'};
+  openOverlay(`<div class="sheet wide"><div class="row"><h3 class="grow">🗑 Ablage ${p === ME ? '– deine' : '– Gegner'} (${P.discard.length})</h3><button class="btn sm" onclick="closeOverlay()">Schließen</button></div>
+    <div class="sub">${Object.entries(cnt).map(([t, n]) => n + ' ' + (tn[t] || t)).join(' · ') || 'leer'} · neueste zuerst · Karte antippen für Details</div>
+    <div class="cardgrid pilegrid">${list.map(c => `<div class="slot">${cardHTML(c)}</div>`).join('') || '<span class="sub">Noch keine Karten in der Ablage.</span>'}</div></div>`);
+  for(const el of document.querySelectorAll('#overlay .pilegrid .card')) el.onclick = () => { const c = P.discard.find(x => x.uid === +el.dataset.uid); if(c) showDetail(c); };
 }
 function showLog(){
   const g = UI.game;
