@@ -277,6 +277,7 @@ class Game {
       const c = this.drawRaw(p);
       if(!c){ await this.emit({t: 'drawFail', p}); break; }
       await this.emit({t: 'draw', p, uid: c.uid, id: c.id});
+      await this.trig('draw', {p});
     }
   }
 
@@ -303,14 +304,13 @@ class Game {
       if(l > 0) await this.gainLore(p, l, c);
       if(this.over) return;
     }
-    await this.fire('turnStart', {p});
+    await this.trig('turnStart', {p});
     if(this.over) return;
     if(!(this.turn === 1)) await this.draw(p, 1);
   }
   async endTurn(){
     const p = this.active;
-    await this.fire('turnEnd', {p});
-    await this.fire('eachTurnEnd', {p, any: true});
+    await this.trig('turnEnd', {p});
     if(this.players[p].deck.length === 0 && !this.over) return this.lose(p, 'Deck leer');
     await this.emit({t: 'turnEnd', p});
   }
@@ -428,7 +428,7 @@ class Game {
         inst.exerted = false;
         P.inkwell.push(inst); P.inked = true; inst.inkedTurn = this.turn;
         await this.emit({t: 'ink', p, uid: inst.uid, id: inst.id});
-        await this.fire('ownInk', {p});
+        await this.trig('ink', {p, inst});
         break;
       }
       case 'play': await this.payInk(p, a.cost); await this.playCard(p, inst, {}); break;
@@ -450,7 +450,7 @@ class Game {
         await this.payInk(p, a.cost);
         inst.loc = loc.uid; inst.usedThisTurn.moved = true;
         await this.emit({t: 'move', p, uid: inst.uid, id: inst.id, loc: loc.uid, locId: loc.id});
-        await this.fire('moves', {p, inst});
+        await this.trig('moves', {p, inst, other: loc});
         break;
       }
       case 'activate': {
@@ -491,9 +491,9 @@ class Game {
       await this.emit({t: 'play', p, uid: inst.uid, id: inst.id, sung: how.singers ? how.singers.map(s => s.uid) : null});
       if(d.sub.includes('song')){
         this.songsThisTurn++;
-        if(how.singers) for(const s of how.singers) await this.fire('sings', {p, inst: s});
-        await this.fire('ownPlaySong', {p});
-      } else await this.fire('ownPlayAction', {p});
+        if(how.singers) for(const s of how.singers) await this.trig('sings', {p, inst: s, other: inst});
+      }
+      await this.trig('play', {p, inst});
       await this.resolve(d.action.steps, {src: inst, p, text: d.action.text, ok: d.action.ok, isAction: true});
       if(this.zoneOf(inst) !== 'discard') P.discard.push(inst);
       return;
@@ -517,12 +517,7 @@ class Game {
         if(yes){ inst.exerted = true; await this.emit({t: 'exert', p, uid: inst.uid, id: inst.id, why: 'Beschützen'}); }
       }
     }
-    await this.fire('play', {p, inst, only: inst});
-    if(d.type === 'Character'){
-      await this.fire('ownPlayChar', {p, inst, except: inst});
-      if(d.sub.includes('floodborn')) await this.fire('ownPlayFloodborn', {p, inst, except: inst});
-      await this.fire('oppPlayChar', {p: this.opp(p), inst});
-    } else if(d.type === 'Item') await this.fire('ownPlayItem', {p, inst, except: inst});
+    await this.trig('play', {p, inst, shifted: !!how.onto});
   }
 
   async quest(inst){
@@ -543,19 +538,15 @@ class Game {
         }
       }
     }
-    await this.fire('quest', {p, inst, only: inst});
-    await this.fire('ownQuest', {p, inst, except: inst});
-    if(inst.loc){ const loc = this.find(inst.loc); if(loc && loc.zone === 'play') await this.fire('questHere', {p: loc.inst.owner, inst, only: loc.inst}); }
+    await this.trig('quest', {p, inst, loc: inst.loc});
   }
 
   async challenge(att, tgt){
     const p = att.owner;
     att.exerted = true;
     await this.emit({t: 'challenge', p, uid: att.uid, id: att.id, target: tgt.uid, targetId: tgt.id});
-    await this.fire('challenges', {p, inst: att, only: att, other: tgt});
-    await this.fire('ownChallenges', {p, inst: att, except: att, other: tgt});
-    if(this.isType(tgt, 'character')) await this.fire('challenged', {p: tgt.owner, inst: tgt, only: tgt, other: att});
-    if(tgt.loc){ const loc = this.find(tgt.loc); if(loc && loc.zone === 'play') await this.fire('challengedHere', {p: loc.inst.owner, inst: tgt, only: loc.inst}); }
+    await this.trig('challenges', {p, inst: att, other: tgt, loc: att.loc});
+    await this.trig('challenged', {p: tgt.owner, inst: tgt, other: att, loc: tgt.loc});
     if(this.zoneOf(att) !== 'play' || this.zoneOf(tgt) !== 'play'){ await this.check(); return; }
     const aStr = this.str(att) + (+this.has(att, 'challenger') || 0);
     const dStr = this.isType(tgt, 'location') ? 0 : this.str(tgt);
@@ -564,13 +555,13 @@ class Game {
     if(!this.has(tgt, 'noDamage')) tgt.damage += toT;
     if(!this.has(att, 'noDamage')) att.damage += toA;
     await this.emit({t: 'clash', p, uid: att.uid, id: att.id, target: tgt.uid, targetId: tgt.id, dealt: toT, taken: toA});
-    if(toT) await this.fire('damaged', {p: tgt.owner, inst: tgt, only: tgt});
-    if(toT && this.zoneOf(att) === 'play') await this.fireFor(att, 'dealsChallengeDamage', {p, inst: att, other: tgt});
-    if(toA) await this.fire('damaged', {p, inst: att, only: att});
+    if(toT) await this.trig('damaged', {p: tgt.owner, inst: tgt, other: att, n: toT, loc: tgt.loc});
+    if(toT) await this.trig('dealsChallengeDamage', {p, inst: att, other: tgt});
+    if(toA) await this.trig('damaged', {p, inst: att, other: tgt, n: toA, loc: att.loc});
     const dies = c => this.zoneOf(c) === 'play' && !this.isType(c, 'item') && c.damage > 0 && c.damage >= this.wp(c);
     const tDies = dies(tgt), aDies = dies(att);
-    if(tDies) await this.banish(tgt, {challenge: true, by: aDies ? null : att});
-    if(aDies) await this.banish(att, {challenge: true, by: tDies ? null : tgt});
+    if(tDies) await this.banish(tgt, {challenge: true, by: aDies ? null : att, other: att});
+    if(aDies) await this.banish(att, {challenge: true, by: tDies ? null : tgt, other: tgt, attacker: true});
     await this.check();
   }
 
@@ -596,13 +587,28 @@ class Game {
     if(!real) return 0;
     inst.damage += real;
     await this.emit({t: 'damage', p: inst.owner, uid: inst.uid, id: inst.id, n: real, src: opts.src && opts.src.uid});
-    await this.fire('damaged', {p: inst.owner, inst, only: inst});
+    await this.trig('damaged', {p: inst.owner, inst, n: real, other: opts.src, loc: inst.loc});
     return real;
+  }
+  // Karte aus ihrer aktuellen Zone nehmen (Spiel, Ablage, Hand …); beim Verlassen des Spiels Zustand zurücksetzen
+  takeOut(inst){
+    const f = this.find(inst.uid); if(!f) return null;
+    const Q = f.p, z = Q[f.zone];
+    z.splice(z.indexOf(inst), 1);
+    if(f.zone === 'play'){
+      this.mods = this.mods.filter(m => m.uid !== inst.uid);
+      for(const c of Q.play) if(c.loc === inst.uid) c.loc = null;
+      for(const id of inst.under) Q.discard.push(this.mk(id, Q.id));
+      inst.under = [];
+    }
+    inst.damage = 0; inst.exerted = false; inst.loc = null;
+    return f.zone;
   }
   async banish(inst, info){
     const f = this.find(inst.uid);
     if(!f || f.zone !== 'play') return;
     const P = f.p;
+    const oldLoc = inst.loc;
     P.play.splice(P.play.indexOf(inst), 1);
     this.mods = this.mods.filter(m => m.uid !== inst.uid);
     for(const c of P.play) if(c.loc === inst.uid) c.loc = null;
@@ -610,14 +616,10 @@ class Game {
     inst.under = []; inst.damage = 0; inst.exerted = false; inst.loc = null;
     P.discard.push(inst);
     await this.emit({t: 'banish', p: P.id, uid: inst.uid, id: inst.id, challenge: !!info.challenge});
-    // Auslöser: Karte ist schon in der Ablage, ihre "wenn verbannt"-Fähigkeiten laufen trotzdem
-    await this.fireFor(inst, 'banished', {p: P.id, inst});
-    if(info.challenge) await this.fireFor(inst, 'banishedInChallenge', {p: P.id, inst});
-    if(info.challenge && info.by && this.zoneOf(info.by) === 'play') await this.fireFor(info.by, 'banishesInChallenge', {p: info.by.owner, inst: info.by, other: inst});
-    if(this.isType(inst, 'character')){
-      await this.fire('ownBanished', {p: P.id, inst, except: inst});
-      await this.fire('oppBanished', {p: this.opp(P.id), inst});
-    }
+    const binfo = {p: P.id, inst, inChallenge: !!info.challenge, attacker: !!info.attacker, other: info.by || info.other || null, loc: oldLoc};
+    await this.trig('banished', binfo);
+    await this.trig('leavesPlay', binfo);
+    if(info.challenge && info.by && this.zoneOf(info.by) === 'play') await this.trig('banishesInChallenge', {p: info.by.owner, inst: info.by, other: inst, inChallenge: true});
   }
   // Zustandsprüfung: alles mit Schaden ≥ Willenskraft wird verbannt
   async check(){
@@ -628,33 +630,71 @@ class Game {
     }
   }
 
-  /* ---------- Auslöser ---------- */
-  async fire(ev, info){
-    // Reihenfolge: aktiver Spieler zuerst
-    const order = [this.active, this.opp(this.active)];
-    for(const p of order){
-      for(const src of this.players[p].play.slice()){
-        if(info.only && src.uid !== info.only.uid) continue;
-        if(info.except && src.uid === info.except.uid) continue;
-        if(!info.only && !info.any && src.owner !== info.p) continue;
-        await this.fireFor(src, ev, info);
-        if(this.over) return;
-      }
+  /* ---------- Auslöser ----------
+     trig(ev, info): info = {p: handelnder/betroffener Spieler, inst: Subjekt-Karte, other: Gegenstück,
+     inChallenge, attacker, loc: Ort des Subjekts}. Alle Karten im Spiel prüfen ihre Auslöser-Spezifikationen;
+     eine Karte, die gerade das Spiel verlässt, löst nur ihre eigenen "wenn diese Karte …"-Fähigkeiten aus. */
+  specMatches(sp, src, ev, info){
+    if(sp.ev !== ev) return false;
+    const subj = info.inst;
+    if(sp.who === 'self'){ if(!subj || subj.uid !== src.uid) return false; }
+    else if(sp.who === 'player'){
+      if(sp.player === 'you' && info.p !== src.owner) return false;
+      if(sp.player === 'opp' && info.p === src.owner) return false;
+      if(sp.sel && subj){
+        const d = this.def(subj);
+        if(sp.sel.types && !sp.sel.types.includes(d.type.toLowerCase())) return false;
+        if(sp.sel.song === true && !d.sub.includes('song')) return false;
+        if(sp.sel.song === false && d.sub.includes('song')) return false;
+        if(sp.sel.other && subj.uid === src.uid) return false;
+        if(sp.sel.subtype && !this.hasSub(d, sp.sel.subtype)) return false;
+        if(sp.sel.name && d.name.toLowerCase() !== sp.sel.name) return false;
+        if(sp.sel.maxCost != null && d.cost > sp.sel.maxCost) return false;
+        if(sp.sel.second){ const n = this.log.filter(e => e.t === 'play' && e.turn === this.turn && e.p === info.p && (!sp.sel.types || sp.sel.types.includes(this.def(e.id).type.toLowerCase()))).length; if(n !== 2) return false; }
+      } else if(sp.sel && !subj) return false;
+    } else if(sp.who === 'sel'){
+      if(!subj) return false;
+      if(!this.matchesAny(subj, sp.sel, src.owner, src)) return false;
     }
+    if(sp.here){ const at = info.loc !== undefined ? info.loc : (subj && subj.loc); if(!this.isType(src, 'location') || at !== src.uid) return false; }
+    if(sp.toHere && !(info.other && info.other.uid === src.uid)) return false;
+    if(sp.obj && !(info.other && this.matchesAny(info.other, sp.obj, src.owner, src))) return false;
+    if(sp.inChallenge && !info.inChallenge) return false;
+    if(sp.attacker && !info.attacker) return false;
+    if(sp.defender && info.attacker) return false;
+    return true;
   }
-  async fireFor(src, ev, info){
-    const d = this.def(src);
-    for(const [ai, a] of d.abil.entries()){
-      if(a.kind !== 'triggered' || !a.on || !a.on.includes(ev)) continue;
-      if(a.trigSub && !(info.inst && (this.def(info.inst).sub.includes(a.trigSub) || this.def(info.inst).sub.includes(a.trigSub.replace(/s$/, ''))))) continue;
-      if(a.once){ if(src.usedThisTurn['t' + ai] === this.turn) continue; src.usedThisTurn['t' + ai] = this.turn; }
-      if(ev === 'turnStart' || ev === 'turnEnd'){ if(src.owner !== info.p) continue; }
-      if(!this.condOk(a.cond, src, src.owner)) continue;
-      await this.group({kind: 'trigger', p: src.owner, uid: src.uid, id: src.id, name: a.name, text: a.text}, async () => {
-        await this.emit({t: 'trigger', p: src.owner, uid: src.uid, id: src.id, name: a.name, text: a.text});
-        await this.resolve(a.steps, {src, p: src.owner, text: a.text, ok: a.ok, other: info.other});
-      });
-      if(this.over) return;
+  // wie matches(), aber auch für Karten außerhalb des Spiels (z. B. gerade verbannt)
+  matchesAny(inst, sel, ctrl, src){
+    const save = sel.here; const s2 = Object.assign({}, sel, {here: undefined});
+    return this.matches(inst, s2, ctrl, src) && (save === undefined || true);
+  }
+  hasSub(d, sub){ sub = sub.toLowerCase(); return d.sub.includes(sub) || d.sub.includes(sub.replace(/s$/, '')) || (sub === 'seven dwarfs' && d.sub.includes('seven dwarfs')); }
+  async trig(ev, info){
+    const order = [this.active, this.opp(this.active)];
+    const subj = info.inst;
+    const subjInPlay = subj && this.zoneOf(subj) === 'play';
+    for(const p of order){
+      const srcs = this.players[p].play.slice();
+      if(subj && !subjInPlay && subj.owner === p && !srcs.includes(subj)) srcs.push(subj);
+      for(const src of srcs){
+        const inPlay = this.zoneOf(src) === 'play';
+        const d = this.def(src);
+        for(const [ai, a] of d.abil.entries()){
+          if(a.kind !== 'triggered' || !a.on || !a.on.length) continue;
+          const sp = a.on.find(sp => this.specMatches(sp, src, ev, info));
+          if(!sp) continue;
+          if(!inPlay && sp.who !== 'self') continue;
+          if(!this.condOk(a.cond, src, src.owner)) continue;
+          if(a.once){ if(src.usedThisTurn['t' + ai] === this.turn) continue; src.usedThisTurn['t' + ai] = this.turn; }
+          await this.group({kind: 'trigger', p: src.owner, uid: src.uid, id: src.id, name: a.name, text: a.text}, async () => {
+            await this.emit({t: 'trigger', p: src.owner, uid: src.uid, id: src.id, name: a.name, text: a.text});
+            const last = subj && subj.uid !== src.uid ? [subj] : (info.other ? [info.other] : []);
+            await this.resolve(a.steps, {src, p: src.owner, text: a.text, ok: a.ok, other: info.other, last, subject: subj});
+          });
+          if(this.over) return;
+        }
+      }
     }
   }
 
@@ -667,7 +707,11 @@ class Game {
   async targets(sel, ctx, step){
     if(!sel) return [];
     if(sel.mode === 'self') return ctx.src && this.zoneOf(ctx.src) === 'play' ? [ctx.src] : [];
-    if(sel.mode === 'ref') return (ctx.last || []).filter(c => this.zoneOf(c) === 'play');
+    if(sel.mode === 'ref'){
+      const anyZone = ['toHand', 'toDeck', 'toDeckTop', 'toDeckBottom', 'inkSel'].includes(step.op);
+      return (ctx.last || []).filter(c => { const z = this.zoneOf(c); return z === 'play' || (anyZone && z === 'discard'); });
+    }
+    if(sel.mode === 'other') return ctx.other && this.zoneOf(ctx.other) === 'play' ? [ctx.other] : [];
     const cands = this.candidates(sel, ctx);
     if(sel.mode === 'all') return cands;
     if(!cands.length) return [];
@@ -822,14 +866,14 @@ class Game {
       if(this.over) return true;
       switch(st.op){
         case 'damage': await this.damage(t, st.n, {counters: st.counters, src: ctx.src}); break;
-        case 'heal': { const n = Math.min(t.damage, st.n); t.damage -= n; if(n) await this.emit({t: 'heal', p: t.owner, uid: t.uid, id: t.id, n}); break; }
+        case 'heal': { const n = Math.min(t.damage, st.n); t.damage -= n; if(n){ await this.emit({t: 'heal', p: t.owner, uid: t.uid, id: t.id, n}); await this.trig('heal', {p, inst: t, n}); } break; }
         case 'banish': await this.banish(t, {}); break;
-        case 'toHand': { const Q = this.players[t.owner]; Q.play.splice(Q.play.indexOf(t), 1); this.mods = this.mods.filter(m => m.uid !== t.uid); for(const c of Q.play) if(c.loc === t.uid) c.loc = null; for(const id of t.under) Q.discard.push(this.mk(id, Q.id)); t.under = []; t.damage = 0; t.exerted = false; t.loc = null; Q.hand.push(t); await this.emit({t: 'toHand', p: t.owner, uid: t.uid, id: t.id}); break; }
-        case 'toDeckBottom': { const Q = this.players[t.owner]; Q.play.splice(Q.play.indexOf(t), 1); this.mods = this.mods.filter(m => m.uid !== t.uid); for(const c of Q.play) if(c.loc === t.uid) c.loc = null; t.damage = 0; t.exerted = false; t.loc = null; Q.deck.push(t); await this.emit({t: 'toDeck', p: t.owner, uid: t.uid, id: t.id}); break; }
-        case 'toDeckTop': { const Q = this.players[t.owner]; Q.play.splice(Q.play.indexOf(t), 1); this.mods = this.mods.filter(m => m.uid !== t.uid); for(const c of Q.play) if(c.loc === t.uid) c.loc = null; for(const id of t.under) Q.discard.push(this.mk(id, Q.id)); t.under = []; t.damage = 0; t.exerted = false; t.loc = null; Q.deck.unshift(t); await this.emit({t: 'toDeck', p: t.owner, uid: t.uid, id: t.id, top: true}); break; }
-        case 'toDeck': { const Q = this.players[t.owner]; Q.play.splice(Q.play.indexOf(t), 1); this.mods = this.mods.filter(m => m.uid !== t.uid); t.damage = 0; t.exerted = false; t.loc = null; Q.deck.push(t); this.shuffle(Q.deck); await this.emit({t: 'toDeck', p: t.owner, uid: t.uid, id: t.id}); break; }
-        case 'inkSel': { const Q = this.players[t.owner]; Q.play.splice(Q.play.indexOf(t), 1); this.mods = this.mods.filter(m => m.uid !== t.uid); t.damage = 0; t.exerted = !!st.exerted; t.loc = null; Q.inkwell.push(t); await this.emit({t: 'inkEffect', p: t.owner, uid: t.uid, id: t.id}); break; }
-        case 'ready': t.exerted = false; await this.emit({t: 'ready', p: t.owner, uid: t.uid, id: t.id}); await this.fireFor(t, 'readied', {p: t.owner, inst: t}); break;
+        case 'toHand': { const from = this.takeOut(t); this.players[t.owner].hand.push(t); await this.emit({t: 'toHand', p: t.owner, uid: t.uid, id: t.id}); if(from === 'play'){ await this.trig('returnedToHand', {p: t.owner, inst: t}); await this.trig('leavesPlay', {p: t.owner, inst: t}); } break; }
+        case 'toDeckBottom': { const from = this.takeOut(t); this.players[t.owner].deck.push(t); await this.emit({t: 'toDeck', p: t.owner, uid: t.uid, id: t.id}); if(from === 'play') await this.trig('leavesPlay', {p: t.owner, inst: t}); break; }
+        case 'toDeckTop': { const from = this.takeOut(t); this.players[t.owner].deck.unshift(t); await this.emit({t: 'toDeck', p: t.owner, uid: t.uid, id: t.id, top: true}); if(from === 'play') await this.trig('leavesPlay', {p: t.owner, inst: t}); break; }
+        case 'toDeck': { const from = this.takeOut(t); const Q = this.players[t.owner]; Q.deck.push(t); this.shuffle(Q.deck); await this.emit({t: 'toDeck', p: t.owner, uid: t.uid, id: t.id}); if(from === 'play') await this.trig('leavesPlay', {p: t.owner, inst: t}); break; }
+        case 'inkSel': { const from = this.takeOut(t); t.exerted = !!st.exerted; this.players[t.owner].inkwell.push(t); await this.emit({t: 'inkEffect', p: t.owner, uid: t.uid, id: t.id}); if(from === 'play') await this.trig('leavesPlay', {p: t.owner, inst: t}); break; }
+        case 'ready': t.exerted = false; await this.emit({t: 'ready', p: t.owner, uid: t.uid, id: t.id}); await this.trig('readied', {p: t.owner, inst: t}); break;
         case 'exert': t.exerted = true; await this.emit({t: 'exert', p: t.owner, uid: t.uid, id: t.id}); break;
         case 'mod': {
           this.addMod(t, {stat: st.stat, n: st.n}, st.dur, p);
@@ -852,6 +896,7 @@ class Game {
       else { const pick = await this.ask(p, {kind: 'cards', prompt: 'Karte abwerfen', cards: P.hand.map(c => c.uid), ids: P.hand.map(c => c.id), min: 1, max: 1, intent: 'discard'}); c = P.hand.find(x => x.uid === (pick || [])[0]) || P.hand[0]; }
       P.hand.splice(P.hand.indexOf(c), 1); P.discard.push(c);
       await this.emit({t: 'discard', p, uid: c.uid, id: c.id});
+      await this.trig('discard', {p, inst: c});
     }
   }
 

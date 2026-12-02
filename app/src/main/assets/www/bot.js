@@ -103,7 +103,7 @@ class Bot {
       if(d.type === 'Action') v = evalSteps(g, d.action.steps, p) - (d.sub.includes('song') ? 0.3 : 0);
       else if(d.type === 'Character'){
         v = defValue(d) + 1;
-        const play = d.abil.filter(x => x.kind === 'triggered' && x.on && x.on.includes('play'));
+        const play = d.abil.filter(x => x.kind === 'triggered' && x.on && x.on.some(sp => sp.ev === 'play' && sp.who === 'self'));
         for(const ab of play) v += evalSteps(g, ab.steps, p, null);
         if(a.type === 'shift') v += 2;
       } else v = defValue(d) + 1;
