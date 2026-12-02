@@ -36,6 +36,7 @@ function compile(k){
     full: k.name + (k.ver ? ' – ' + k.ver : ''),
     fullDe: (k.nameDe || k.name) + ((k.verDe || k.ver) ? ' – ' + (k.verDe || k.ver) : ''),
     subRaw: k.sub, sub: (k.sub || []).map(s => s.toLowerCase()),
+    quest: /^Q/.test(String(k.s || '')) || /ink drop|illumineer|the vine/i.test(k.txt || ''),
     kw: a.kw, abil: a.abil, action: a.action, auto: a.auto, manual: a.manual
   });
 }
@@ -104,7 +105,7 @@ const CARDS = {
     const by = {};
     const seen = new Set();
     for(const d of this.list){
-      const key = d.full; if(seen.has(key)) continue; seen.add(key);
+      const key = d.full; if(seen.has(key) || d.quest) continue; seen.add(key);
       const s = d.s || '?';
       by[s] = by[s] || {total: 0, auto: 0, missing: []};
       by[s].total++; if(d.auto) by[s].auto++; else by[s].missing.push(d);
@@ -152,7 +153,7 @@ const DECKS = {
     if(!inks || inks.length < 2){ const a = from.slice().sort(() => rand() - .5); inks = [a[0], a[1] || a[0]]; }
     const seen = new Set();
     const pool = CARDS.list.filter(d => {
-      if(seen.has(d.full)) return false; seen.add(d.full);
+      if(seen.has(d.full) || d.quest) return false; seen.add(d.full);
       const cols = (d.color || '').split(/[-\/]/).map(s => s.trim()).filter(Boolean);
       return cols.length && cols.every(c => inks.includes(c)) && d.type !== 'Location' && d.cost > 0;
     });

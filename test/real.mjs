@@ -8,7 +8,7 @@ ctx.CARDS.apply(data);
 const C = ctx.CARDS;
 const mode = process.argv[2] || 'muster';
 const uniq = []; const seen = new Set();
-for(const d of C.list){ if(seen.has(d.full)) continue; seen.add(d.full); uniq.push(d); }
+for(const d of C.list){ if(seen.has(d.full) || d.quest) continue; seen.add(d.full); uniq.push(d); }
 const auto = uniq.filter(d => d.auto).length;
 console.log(`Automatisiert: ${auto}/${uniq.length} (${(auto / uniq.length * 100).toFixed(1)}%)`);
 const unparsed = d => {

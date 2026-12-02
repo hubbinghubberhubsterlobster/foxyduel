@@ -32,11 +32,14 @@ class Game {
     this.over = false;
     this.winner = null;
     this.mods = [];
+    this.pflags = [];
+    this.dmgTurn = [0, 0];
+    this.inChallenge = null;
     this.log = [];
     this.songsThisTurn = 0;
     this.players = [0, 1].map(i => ({
       id: i, name: (opts.names || [])[i] || ('Spieler ' + (i + 1)), lore: 0,
-      deck: [], hand: [], inkwell: [], play: [], discard: [], inked: false, nextRed: [], playedChars: 0
+      deck: [], hand: [], inkwell: [], play: [], discard: [], inked: false, inkCount: 0, nextRed: [], playedChars: 0
     }));
     opts.decks.forEach((list, i) => {
       if(!list || !list.length) throw new Error('Deck ' + (i + 1) + ' ist leer');
@@ -86,11 +89,11 @@ class Game {
   }
   // Zustand für Rückgängig sichern / wiederherstellen (nur an Entscheidungspunkten im eigenen Zug)
   snapshot(){
-    return JSON.stringify({players: this.players, mods: this.mods, turn: this.turn, active: this.active, uidN: this.uidN, songsThisTurn: this.songsThisTurn, rngState: this.rngState, logLen: this.log.length, over: this.over, winner: this.winner});
+    return JSON.stringify({pflags: this.pflags, dmgTurn: this.dmgTurn, players: this.players, mods: this.mods, turn: this.turn, active: this.active, uidN: this.uidN, songsThisTurn: this.songsThisTurn, rngState: this.rngState, logLen: this.log.length, over: this.over, winner: this.winner});
   }
   restore(snap){
     const s = JSON.parse(snap);
-    this.players = s.players; this.mods = s.mods; this.turn = s.turn; this.active = s.active; this.uidN = s.uidN;
+    this.players = s.players; this.mods = s.mods; this.pflags = s.pflags || []; this.dmgTurn = s.dmgTurn || [0, 0]; this.turn = s.turn; this.active = s.active; this.uidN = s.uidN;
     this.songsThisTurn = s.songsThisTurn; this.rngState = s.rngState; this.over = s.over; this.winner = s.winner;
     this.log.length = s.logLen;
     this.noUndo = false;
@@ -118,6 +121,23 @@ class Game {
   }
   cleanMods(){ this.mods = this.mods.filter(m => this.modActive(m) && this.find(m.uid) && this.zoneOf({uid: m.uid}) === 'play'); }
 
+  /* ---------- Mengen-Ausdrücke ---------- */
+  count(expr, src, p, last){
+    if(!expr) return 0;
+    const P = this.players[p], O = this.players[this.opp(p)];
+    switch(expr.k){
+      case 'hand': return (expr.side === 'opp' ? O : P).hand.length;
+      case 'discard': return P.discard.filter(c => !expr.type || (expr.type === 'song' ? this.def(c).sub.includes('song') : this.def(c).type.toLowerCase() === expr.type)).length;
+      case 'ink': return P.inkwell.length;
+      case 'selfDamage': return src ? Math.floor(src.damage / (expr.per || 1)) : 0;
+      case 'refDamage': return last && last[0] ? last[0].damage : 0;
+      case 'count': return this.all().filter(c => this.matches(c, expr.sel, p, src)).length;
+      case 'stat': { const t = expr.of === 'self' ? src : (last && last[0]); return t ? this.stat(t, expr.stat) : 0; }
+    }
+    return 0;
+  }
+  pflag(p, flag){ return this.pflags.some(f => f.p === p && f.flag === flag && this.modActive(f)); }
+
   /* ---------- Bedingungen ---------- */
   condOk(cond, inst, p){
     if(!cond) return true;
@@ -143,6 +163,12 @@ class Game {
     if(cond.oppMinLore != null && this.players[this.opp(p)].lore < cond.oppMinLore) return false;
     if(cond.minLore != null && P.lore < cond.minLore) return false;
     if(cond.hasUnder && !(inst && inst.under.length)) return false;
+    if(cond.ownDamagedThisTurn && this.dmgTurn[p] !== this.turn) return false;
+    if(cond.oppEmptyHand && this.players[this.opp(p)].hand.length > 0) return false;
+    if(cond.minInk != null && P.inkwell.length < cond.minInk) return false;
+    if(cond.oppMoreLore && !(this.players[this.opp(p)].lore > P.lore)) return false;
+    if(cond.beingChallenged && !(this.inChallenge && inst && this.inChallenge.tgt === inst.uid)) return false;
+    if(cond.challenging && !(this.inChallenge && inst && this.inChallenge.att === inst.uid)) return false;
     return true;
   }
 
@@ -158,6 +184,7 @@ class Game {
     if(sel.exerted === true && !inst.exerted) return false;
     if(sel.exerted === false && inst.exerted) return false;
     if(sel.subtype && !d.sub.includes(sel.subtype) && !d.sub.includes(sel.subtype.replace(/s$/, ''))) return false;
+    if(sel.subtypes && !sel.subtypes.some(x => d.sub.includes(x) || d.sub.includes(x.replace(/s$/, '')))) return false;
     if(sel.name && d.name.toLowerCase() !== sel.name) return false;
     if(sel.maxCost != null && d.cost > sel.maxCost) return false;
     if(sel.minCost != null && d.cost < sel.minCost) return false;
@@ -195,7 +222,7 @@ class Game {
     const d = this.def(inst);
     let v = s === 's' ? (d.str || 0) : s === 'w' ? (d.wp || 0) : (d.lore || 0);
     for(const m of this.mods) if(m.uid === inst.uid && m.stat === s && this.modActive(m)) v += m.n;
-    for(const {src, a} of this.auras()) if(a.aura && a.aura.mods && this.auraHits(src, a, inst)) for(const md of a.aura.mods) if(md.stat === s) v += md.n;
+    for(const {src, a} of this.auras()) if(a.aura && a.aura.mods && this.auraHits(src, a, inst)) for(const md of a.aura.mods) if(md.stat === s) v += md.per ? md.n * this.count(md.per, src, src.owner, null) : md.n;
     return Math.max(0, v);
   }
   str(i){ return this.stat(i, 's'); }
@@ -215,6 +242,7 @@ class Game {
       if(this._hasDepth > 1 && a.aura && a.aura.sel && a.aura.sel.kw) continue;
       if(!this.auraHits(src, a, inst)) continue;
       if(a.aura && a.aura.kw && a.aura.kw.k === k) add(a.aura.kw.v);
+      if(a.aura && a.aura.kws) for(const kk of a.aura.kws) if(kk.k === k) add(kk.v);
       if(a.aura && a.aura.flags && a.aura.flags.includes(k)) add(true);
       if(!a.aura && src.uid === inst.uid && (a.flag === k || (a.flags && a.flags.includes(k)))) add(true);
     }
@@ -235,7 +263,7 @@ class Game {
         red += c.n;
       }
     }
-    for(const a of d.abil) if(a.kind === 'static' && a.ok && a.costRed && a.costRed.self && this.condOk(a.cond, inst, p)) red += a.costRed.n;
+    for(const a of d.abil) if(a.kind === 'static' && a.ok && a.costRed && a.costRed.self && this.condOk(a.cond, inst, p)) red += a.costRed.per ? a.costRed.n * this.count(a.costRed.per, inst, p, null) : a.costRed.n;
     const nr = this.nextRedFor(inst, p); if(nr) red += nr.n;
     return Math.max(0, d.cost - red);
   }
@@ -285,7 +313,8 @@ class Game {
     this.turn++;
     this.active = this.opp(this.active);
     const p = this.active, P = this.players[p];
-    P.inked = false; P.playedChars = 0;
+    P.inked = false; P.inkCount = 0; P.playedChars = 0;
+    this.pflags = this.pflags.filter(f => this.modActive(f));
     for(const Q of this.players) Q.nextRed = [];
     this.songsThisTurn = 0;
     this.cleanMods();
@@ -347,6 +376,8 @@ class Game {
       if(this.has(c, 'evasive') && !evasiveOk) return false;
       return true;
     });
+    const ac = this.def(att).cost;
+    t = t.filter(c => !this.auras().some(({src, a}) => a.protCost != null && ac <= a.protCost && (a.scope === 'self' ? src.uid === c.uid : src.owner === c.owner)));
     const bg = t.filter(c => this.isType(c, 'character') && c.exerted && this.has(c, 'bodyguard'));
     if(bg.length) t = bg;
     return t;
@@ -356,8 +387,11 @@ class Game {
     const P = this.players[p], out = [], ink = this.readyInk(p);
     for(const c of P.hand){
       const d = this.def(c);
-      if(!P.inked && d.ink) out.push({type: 'ink', uid: c.uid});
+      const inkMax = 1 + this.auras().filter(({src, a}) => a.extraInk && src.owner === p).reduce((x, {a}) => x + a.extraInk, 0);
+      if(P.inkCount < inkMax && d.ink) out.push({type: 'ink', uid: c.uid});
       const cost = this.costOf(c, p);
+      const locked = this.pflag(p, 'cantPlay_' + d.type.toLowerCase()) || (d.sub.includes('song') && this.pflag(p, 'cantPlay_song'));
+      if(locked) continue;
       if(cost <= ink) out.push({type: 'play', uid: c.uid, cost});
       if(d.type === 'Character' && d.kw.shift && d.kw.shift.cost != null && d.kw.shift.cost <= ink){
         for(const t of P.play) if(this.isType(t, 'character') && (d.kw.shift.universal || this.def(t).name === d.name) && t.uid !== c.uid)
@@ -426,7 +460,7 @@ class Game {
       case 'ink': {
         P.hand.splice(P.hand.indexOf(inst), 1);
         inst.exerted = false;
-        P.inkwell.push(inst); P.inked = true; inst.inkedTurn = this.turn;
+        P.inkwell.push(inst); P.inked = true; P.inkCount++; inst.inkedTurn = this.turn;
         await this.emit({t: 'ink', p, uid: inst.uid, id: inst.id});
         await this.trig('ink', {p, inst});
         break;
@@ -548,10 +582,17 @@ class Game {
     await this.trig('challenges', {p, inst: att, other: tgt, loc: att.loc});
     await this.trig('challenged', {p: tgt.owner, inst: tgt, other: att, loc: tgt.loc});
     if(this.zoneOf(att) !== 'play' || this.zoneOf(tgt) !== 'play'){ await this.check(); return; }
+    this.inChallenge = {att: att.uid, tgt: tgt.uid};
     const aStr = this.str(att) + (+this.has(att, 'challenger') || 0);
     const dStr = this.isType(tgt, 'location') ? 0 : this.str(tgt);
-    const toT = Math.max(0, aStr - (+this.has(tgt, 'resist') || 0));
-    const toA = Math.max(0, dStr - (+this.has(att, 'resist') || 0));
+    let toT = Math.max(0, aStr - (+this.has(tgt, 'resist') || 0));
+    if(this.has(tgt, 'noChallengeDmg')) toT = 0;
+    let toA = Math.max(0, dStr - (+this.has(att, 'resist') || 0));
+    let toT0 = null;
+    if(this.has(att, 'noChallengeDmg')) toA = 0;
+    this.inChallenge = null;
+    if(toT) this.dmgTurn[tgt.owner] = this.turn;
+    if(toA) this.dmgTurn[att.owner] = this.turn;
     if(!this.has(tgt, 'noDamage')) tgt.damage += toT;
     if(!this.has(att, 'noDamage')) att.damage += toA;
     await this.emit({t: 'clash', p, uid: att.uid, id: att.id, target: tgt.uid, targetId: tgt.id, dealt: toT, taken: toA});
@@ -586,6 +627,7 @@ class Game {
     const real = opts.counters ? n : Math.max(0, n - (+this.has(inst, 'resist') || 0));
     if(!real) return 0;
     inst.damage += real;
+    this.dmgTurn[inst.owner] = this.turn;
     await this.emit({t: 'damage', p: inst.owner, uid: inst.uid, id: inst.id, n: real, src: opts.src && opts.src.uid});
     await this.trig('damaged', {p: inst.owner, inst, n: real, other: opts.src, loc: inst.loc});
     return real;
@@ -744,13 +786,14 @@ class Game {
   }
   async step(st, ctx){
     const p = ctx.p, P = this.players[p], o = this.opp(p);
-    const whoList = w => w === 'each' ? [p, o] : w === 'opp' ? [o] : [p];
+    const whoList = w => w === 'each' ? [p, o] : w === 'opp' ? [o] : w === 'otherOwner' ? [ctx.other ? ctx.other.owner : o] : w === 'refOwner' ? [ctx.last && ctx.last[0] ? ctx.last[0].owner : o] : [p];
+    const N = st.nExpr ? this.count(st.nExpr, ctx.src, p, ctx.last) : st.n;
     switch(st.op){
-      case 'draw': for(const q of whoList(st.who)) await this.draw(q, st.n); return true;
+      case 'draw': for(const q of whoList(st.who)) await this.draw(q, N); return N > 0;
       case 'drawTo': { let any = false; for(const q of whoList(st.who)){ const n = st.n - this.players[q].hand.length; if(n > 0){ await this.draw(q, n); any = true; } } return any; }
       case 'discard': for(const q of whoList(st.who)) await this.discardChoose(q, st.n, ctx.src, st.random); return true;
       case 'discardHand': for(const q of whoList(st.who)){ const Q = this.players[q]; while(Q.hand.length){ const c = Q.hand.shift(); Q.discard.push(c); await this.emit({t: 'discard', p: q, uid: c.uid, id: c.id}); } } return true;
-      case 'gainLore': await this.gainLore(p, st.n, ctx.src); return true;
+      case 'gainLore': await this.gainLore(p, N, ctx.src); return N > 0;
       case 'loseLore': await this.loseLore(o, st.n, ctx.src); return true;
       case 'inkTop': { const c = P.deck.shift(); if(!c) return false; c.exerted = !!st.exerted; P.inkwell.push(c); await this.emit({t: 'inkEffect', p, uid: c.uid, id: c.id}); return true; }
       case 'lookTop': { ctx.look = P.deck.splice(0, st.n); await this.emit({t: 'look', p, n: ctx.look.length, ids: ctx.look.map(c => c.id)}); return true; }
@@ -775,6 +818,32 @@ class Game {
         return true;
       }
       case 'noop': return true;
+      case 'seq': { await this.resolve(st.steps, ctx); return true; }
+      case 'choose': { const ts = await this.targets(st.sel, ctx, {op: 'choose'}); if(!ts.length) return false; ctx.last = ts; return true; }
+      case 'pflag': { const q = st.who === 'opp' ? o : p; this.pflags.push(Object.assign({p: q, flag: st.flag}, this.durUntil(st.dur, q, p))); await this.emit({t: 'note', p, text: (q === p ? 'Du' : 'Gegner') + ': ' + ({cantPlay_action: 'keine Aktionen', cantPlay_song: 'keine Lieder', cantPlay_item: 'keine Gegenstände', cantPlay_character: 'keine Figuren'})[st.flag] + ' spielbar'}); return true; }
+      case 'freeMove': {
+        const chars = P.play.filter(c => this.isType(c, 'character')), locs = P.play.filter(c => this.isType(c, 'location'));
+        if(!chars.length || !locs.length) return false;
+        const a = await this.ask(p, {kind: 'target', prompt: 'Figur zum Bewegen wählen', options: chars.map(c => c.uid), min: 1, max: 1, intent: 'help'});
+        const l = await this.ask(p, {kind: 'target', prompt: 'Ort wählen', options: locs.map(c => c.uid), min: 1, max: 1, intent: 'help'});
+        const ci = chars.find(c => c.uid === (a || [])[0]) || chars[0], li = locs.find(c => c.uid === (l || [])[0]) || locs[0];
+        ci.loc = li.uid; await this.emit({t: 'move', p, uid: ci.uid, id: ci.id, loc: li.uid, locId: li.id}); await this.trig('moves', {p, inst: ci, other: li});
+        return true;
+      }
+      case 'boostUnder': {
+        const opts = P.play.filter(c => this.def(c).kw.boost); if(!opts.length || !P.deck.length) return false;
+        const a = await this.ask(p, {kind: 'target', prompt: 'Karte unter welche Karte mit Stärken legen?', options: opts.map(c => c.uid), min: 1, max: 1, intent: 'help'});
+        const t = opts.find(c => c.uid === (a || [])[0]) || opts[0]; t.under.push(P.deck.shift().id); t.boosted++;
+        await this.emit({t: 'boost', p, uid: t.uid, id: t.id}); return true;
+      }
+      case 'tutor': {
+        const ok = P.deck.filter(c => { const d = this.def(c); if(st.type === 'song') { if(!d.sub.includes('song')) return false; } else if(st.type && d.type.toLowerCase() !== st.type) return false; if(st.subtype && !this.hasSub(d, st.subtype)) return false; if(st.name && d.name.toLowerCase() !== st.name) return false; if(st.maxCost != null && d.cost > st.maxCost) return false; return true; });
+        let got = null;
+        if(ok.length){ const pick = await this.ask(p, {kind: 'cards', prompt: 'Karte aus dem Deck suchen', cards: ok.map(c => c.uid), ids: ok.map(c => c.id), min: 0, max: 1}); got = ok.find(c => c.uid === (pick || [])[0]); }
+        if(got){ P.deck.splice(P.deck.indexOf(got), 1); P.hand.push(got); await this.emit({t: 'reveal', p, uid: got.uid, id: got.id, to: 'Hand', from: 'Deck'}); }
+        this.shuffle(P.deck);
+        return !!got;
+      }
       case 'unlessBottom': {
         const opts = this.candidates({mode: 'chosen', side: 'opp', types: ['character']}, ctx);
         if(!opts.length) return false;
@@ -865,7 +934,7 @@ class Game {
     for(const t of ts){
       if(this.over) return true;
       switch(st.op){
-        case 'damage': await this.damage(t, st.n, {counters: st.counters, src: ctx.src}); break;
+        case 'damage': await this.damage(t, st.nExpr ? this.count(st.nExpr, ctx.src, p, ctx.last) : st.n, {counters: st.counters, src: ctx.src}); break;
         case 'heal': { const n = Math.min(t.damage, st.n); t.damage -= n; if(n){ await this.emit({t: 'heal', p: t.owner, uid: t.uid, id: t.id, n}); await this.trig('heal', {p, inst: t, n}); } break; }
         case 'banish': await this.banish(t, {}); break;
         case 'toHand': { const from = this.takeOut(t); this.players[t.owner].hand.push(t); await this.emit({t: 'toHand', p: t.owner, uid: t.uid, id: t.id}); if(from === 'play'){ await this.trig('returnedToHand', {p: t.owner, inst: t}); await this.trig('leavesPlay', {p: t.owner, inst: t}); } break; }
@@ -876,7 +945,7 @@ class Game {
         case 'ready': t.exerted = false; await this.emit({t: 'ready', p: t.owner, uid: t.uid, id: t.id}); await this.trig('readied', {p: t.owner, inst: t}); break;
         case 'exert': t.exerted = true; await this.emit({t: 'exert', p: t.owner, uid: t.uid, id: t.id}); break;
         case 'mod': {
-          this.addMod(t, {stat: st.stat, n: st.n}, st.dur, p);
+          this.addMod(t, {stat: st.stat, n: st.per ? st.n * this.count(st.per, ctx.src, p, ctx.last) : st.n}, st.dur, p);
           if(st.also) this.addMod(t, {stat: st.also.stat, n: st.also.n}, st.dur, p);
           await this.emit({t: 'buff', p: t.owner, uid: t.uid, id: t.id, text: fmtMod(st)});
           break;

@@ -84,6 +84,7 @@ function parseSel(s){
   s = s.replace(/^the /, '');
   if((m = s.match(/^this (character|item|location|card)/))) return {sel: {mode: 'self'}, len: m[0].length};
   if((m = s.match(/^the (?:challenged|challenging|attacking|defending|other) (?:character|location)/))) return {sel: {mode: 'other'}, len: m[0].length};
+  if((m = s.match(/^(?:the chosen (?:character|item|location)|the banished character|that player's character)/))) return {sel: {mode: 'ref'}, len: m[0].length};
   if((m = s.match(/^(that character|that item|that location|that card|those characters|them|they|it|him|her|he|she)\b/))) return {sel: {mode: 'ref'}, len: m[0].length};
   // "up to 2 chosen characters", "another chosen opposing damaged character", "chosen hero character of yours"
   m = s.match(new RegExp('^(?:up to ' + W + ' )?(another |other )?chosen ((?:[a-z\'\\-]+ )*?)' + TYPE_RE + '(?=$|[ ,.])'));
@@ -111,6 +112,28 @@ function parseSel(s){
     statusWords(m[3], sel);
     return {sel, len: m[0].length + trailing(s.slice(m[0].length), sel)};
   }
+  return null;
+}
+
+/* ---------------- Mengen: "for each …" / "equal to …" ---------------- */
+function parseCount(t){
+  t = t.trim().replace(/^the number of /, '').replace(/\.$/, '');
+  let m;
+  if((m = t.match(/^cards? in your hand$/))) return {k: 'hand', side: 'own'};
+  if((m = t.match(/^cards? in (?:your opponents' hands|an opponent's hand|each opponent's hand|opponents' hands|chosen opponent's hand)$/))) return {k: 'hand', side: 'opp'};
+  if((m = t.match(/^(\d+ )?damage on (?:him|her|it|them|this character)$/))) return {k: 'selfDamage', per: m[1] ? +m[1] : 1};
+  if((m = t.match(/^damage on chosen character(?: of yours)?$/))) return {k: 'refDamage'};
+  if((m = t.match(/^(?:card|cards) in your discard$/))) return {k: 'discard', side: 'own'};
+  if((m = t.match(/^(character|action|item|song|location) cards? in your discard$/))) return {k: 'discard', side: 'own', type: m[1]};
+  if((m = t.match(/^cards? in your inkwell$/))) return {k: 'ink', side: 'own'};
+  if((m = t.match(/^(other )?((?:[a-z'\-]+ )*?)(characters?|items?|locations?) (?:you have )?in play$/)) || (m = t.match(/^(other )?((?:[a-z'\-]+ )*?)(characters?|items?|locations?) you have$/))){
+    const sel = {mode: 'all', side: 'own', types: typesOf(m[3])}; if(m[1]) sel.other = true; statusWords(m[2], sel); return {k: 'count', sel};
+  }
+  if((m = t.match(/^(other )?((?:[a-z'\-]+ )*?)(characters?) you have$/))){ const sel = {mode: 'all', side: 'own', types: ['character']}; if(m[1]) sel.other = true; statusWords(m[2], sel); return {k: 'count', sel}; }
+  if((m = t.match(/^(exerted |damaged )?opposing characters?(?: in play)?$/))){ const sel = {mode: 'all', side: 'opp', types: ['character']}; statusWords(m[1] || '', sel); return {k: 'count', sel}; }
+  if((m = t.match(/^(?:their|its|this character's|her|his) \{(s|w|l)\}$/))) return {k: 'stat', stat: m[1], of: /this character's/.test(t) ? 'self' : 'ref'};
+  if((m = t.match(/^(?:chosen character's|the chosen character's) \{(s|w|l)\}$/))) return {k: 'stat', stat: m[1], of: 'ref'};
+  if((m = t.match(/^(?:the )?(\w+) (?:of|among) (?:your|their)? ?characters? in play$/))) return null;
   return null;
 }
 
@@ -145,6 +168,12 @@ function parseCond(c){
   if((m = c.match(/^if you have no cards in your hand/))) return {maxHand: 0};
   if((m = c.match(/^if (?:this character|it) has no damage/))) return {selfDamaged: false};
   if((m = c.match(/^if you(?:'ve)? played a song this turn/))) return {playedSong: true};
+  if((m = c.match(/^if one of your characters (?:took|was dealt) damage this turn/))) return {ownDamagedThisTurn: true};
+  if((m = c.match(/^(?:while|if) (?:an opponent has|one or more opponents have) no cards in (?:their|his|her) hands?/))) return {oppEmptyHand: true};
+  if((m = c.match(/^(?:while|if) you have (\w+) or more cards in your inkwell/))) return {minInk: num(m[1])};
+  if((m = c.match(/^while being challenged/))) return {beingChallenged: true};
+  if((m = c.match(/^(?:while|if) (?:this character|she|he|it) is challenging/))) return {challenging: true};
+  if((m = c.match(/^if (?:this character|she|he|it) is exerted/))) return {selfExerted: true};
   if((m = c.match(/^if you(?:'ve)? played another character this turn/))) return {playedChar: 2};
   if((m = c.match(/^if you(?:'ve)? played a character this turn/))) return {playedChar: 1};
   if((m = c.match(/^if an opponent has more cards in their inkwell than you/))) return {oppMoreInk: true};
@@ -234,6 +263,32 @@ function parseClause(t){
   if(/^this damage can't be reduced by resist/.test(s)) return ret({op: 'noop', counters: true});
   if(/^(?:you may )?banish the challenging character/.test(s)) return ret({op: 'banish', sel: {mode: 'ref'}});
   if((m = s.match(/^banish (?:her|him|it|them|this character)$/))) return ret({op: 'banish', sel: {mode: 'self'}});
+  // dynamische Mengen
+  if((m = s.match(/^deal damage to (.+?) equal to (.+)$/))){ const p = parseSel(m[1]), c = parseCount(m[2]); if(p && c) return ret({op: 'damage', nExpr: c, sel: p.sel}); }
+  if((m = s.match(/^draw (?:a number of )?cards equal to (.+)$/))){ const c = parseCount(m[1]); if(c) return ret({op: 'draw', nExpr: c, who: 'self'}); }
+  if((m = s.match(/^gain lore equal to (.+)$/))){ const c = parseCount(m[1]); if(c) return ret({op: 'gainLore', nExpr: c}); }
+  // Spieler-Bezüge
+  if((m = s.match(new RegExp('^(?:the challenging player|the challenging character\'s player|that character\'s player|its player|their player|that player) (?:chooses and )?discards ' + W + ' cards?')))) return ret({op: 'discard', n: num(m[1]), who: 'otherOwner'});
+  if((m = s.match(/^(?:the challenging player|the challenging character's player|that character's player|its player|that player) discards all cards in their hand/))) return ret({op: 'discardHand', who: 'otherOwner'});
+  if((m = s.match(new RegExp('^(?:its player|that player|their player|that character\'s player) draws ' + W + ' cards?')))) return ret({op: 'draw', n: num(m[1]), who: 'refOwner'});
+  if((m = s.match(/^each opponent with more lore than you loses (\d+) lore/))) return ret({op: 'loseLore', n: +m[1], who: 'opp', cond: {oppMoreLore: true}});
+  if((m = s.match(/^each opponent chooses one of their characters and (?:returns that card|returns them|returns it) to their hand/))) return ret({op: 'oppChoose', act: 'toHand'});
+  if((m = s.match(/^each opponent chooses one of their characters and (?:puts|put) (?:that card|them|it) into their inkwell/))) return ret({op: 'oppChoose', act: 'inkSel'});
+  // Spieler-Sperren
+  if((m = s.match(/^(?:opponents|each opponent|your opponents) can't play (actions|songs|items|characters)(.*)$/))) return ret({op: 'pflag', flag: 'cantPlay_' + m[1].replace(/s$/, ''), who: 'opp', dur: parseDur(m[2]) === 'perm' ? 'untilYourNext' : parseDur(m[2])});
+  // Herausforderung ohne Schaden
+  if((m = s.match(/^(?:this character|she|he|they|it) takes? no damage from the challenge/))) return ret({op: 'grant', sel: {mode: 'self'}, kw: 'noChallengeDmg', v: true, dur: 'turn'});
+  if((m = s.match(/^(?:this character|she|he|they|it) (?:may|can) challenge ready characters this turn/))) return ret({op: 'grant', sel: {mode: 'self'}, kw: 'challengeReady', v: true, dur: 'turn'});
+  // Bewegen / Stärken / Suchen
+  if((m = s.match(/^move (?:a|one) (?:character of yours|of your characters) to (?:a|one of your) locations? for free/))) return ret({op: 'freeMove'});
+  if((m = s.match(/^put the top card of your deck facedown under (?:one of your characters or locations|one of your characters|this character) with boost/))) return ret({op: 'boostUnder'});
+  if((m = s.match(/^remove up to (\d+) damage from any number of chosen characters/))) return ret({op: 'heal', n: +m[1], sel: {mode: 'chosen', side: 'any', types: ['character'], count: 99, upTo: true}});
+  if((m = s.match(/^remove (\d+) damage each from up to (\w+) chosen characters/))) return ret({op: 'heal', n: +m[1], sel: {mode: 'chosen', side: 'any', types: ['character'], count: num(m[2]), upTo: true}});
+  if((m = s.match(/^(?:look at|reveal) (?:chosen|each) opponent's hand/))) return ret({op: 'revealHand'});
+  if((m = s.match(/^(?:you may )?move (?:up to )?(\w+) damage(?: counters?)? from (.+?) to (chosen [a-z ]*character)$/))){ const a = parseSel(m[2]), b = parseSel(m[3]); if(a && b) return ret({op: 'moveDamage', n: num(m[1]), from: a.sel, to: b.sel}); }
+  // "wähle X und Y" / "wähle X"
+  if((m = s.match(/^choose (.+?) and (.+)$/))){ const a = parseSel(m[1]), b = parseClause(m[2]); if(a && a.len >= m[1].length - 1 && b) return ret({op: 'seq', steps: [{op: 'choose', sel: a.sel}, b]}); }
+  if((m = s.match(/^choose (.+)$/))){ const a = parseSel(m[1]); if(a && a.len >= m[1].length - 1) return ret({op: 'choose', sel: a.sel}); }
   // Subjekt zuerst: "chosen character gets +2 {s} this turn", "they can't quest during their next turn"
   const p = parseSel(s);
   if(p){
@@ -252,7 +307,21 @@ function parseClause(t){
       return ret({op: 'restrict', sel: p.sel, what, dur: parseDur(rest)});
     }
     if(/^can challenge ready characters/.test(rest)) return ret({op: 'grant', sel: p.sel, kw: 'challengeReady', v: true, dur: parseDur(rest)});
+    if((m = rest.match(/^(?:doesn't|don't|does not|do not) ready/))) return ret({op: 'restrict', sel: p.sel, what: ['ready'], dur: 'theirNext'});
+    if((m = rest.match(/^gets? ([+-]\d+) \{(s|w|l)\} for each (.+?)(?: this turn)?$/))){ const c = parseCount(m[3]); if(c) return ret({op: 'mod', sel: p.sel, stat: m[2], n: +m[1], per: c, dur: parseDur(rest)}); }
+    if((m = rest.match(/^gains? (rush|evasive|ward|bodyguard|support|reckless|alert|challenger \+\d+|resist \+\d+) and (rush|evasive|ward|bodyguard|support|reckless|alert|challenger \+\d+|resist \+\d+)/))){
+      const k1 = parseKeyword(m[1]), k2 = parseKeyword(m[2]);
+      return ret({op: 'seq', steps: [{op: 'grant', sel: p.sel, kw: k1.k, v: k1.v, dur: parseDur(rest)}, {op: 'grant', sel: {mode: 'ref'}, kw: k2.k, v: k2.v, dur: parseDur(rest)}]});
+    }
     if(/^can't be challenged/.test(rest)) return ret({op: 'grant', sel: p.sel, kw: 'cantBeChallenged', v: true, dur: parseDur(rest)});
+  }
+  // "X to Y": erst X tun, dann (nur wenn X geklappt hat) Y
+  const VERB = /^(banish|deal|draw|gain|return|ready|exert|give|put|remove|play|look|move|each opponent|chosen|choose|shuffle|reveal)\b/;
+  for(let i = s.indexOf(' to '); i > 0; i = s.indexOf(' to ', i + 1)){
+    const left = s.slice(0, i), right = s.slice(i + 4);
+    if(!VERB.test(right)) continue;
+    const a = parseClause(left), b = parseClause(right);
+    if(a && b && a.op !== 'manual'){ b.ifPrev = true; return ret({op: 'seq', steps: [a, b]}); }
   }
   return null;
 }
@@ -265,7 +334,11 @@ function parseEffect(text){
     const rest = pm[5] ? parseEffect(pm[5].replace(/^\.\s*/, '')) : {steps: [], ok: true};
     return {steps: [{op: 'revealTop', type: pm[3] || null, subtype: pm[2].trim() || null, other: pm[4], may: !!pm[1]}].concat(rest.steps), ok: rest.ok};
   }
-  if((pm = t.match(/^look at the top card of your deck\. put it on either the top or the bottom of your deck(.*)$/))){
+  if((pm = t.match(/^search your deck for (?:an? |up to \w+ )?([a-z' ]*?)(character|action|item|location|song)? ?cards?(?: named ([a-z0-9'.\- ]+?))?(?: with cost (\d+) or less)?(?:,? (?:and )?reveal (?:that card|it|them) to all players)?\.? (?:and )?put (?:that card|it|them) into your hand\.? (?:then,? )?shuffle your deck(.*)$/))){
+    const rest = pm[5] ? parseEffect(pm[5].replace(/^\.\s*/, '')) : {steps: [], ok: true};
+    return {steps: [{op: 'tutor', type: pm[2] || null, subtype: pm[1].trim() || null, name: pm[3] || null, maxCost: pm[4] ? +pm[4] : null}].concat(rest.steps), ok: rest.ok};
+  }
+  if((pm = t.match(/^(?:you may )?look at the top card of your deck\. (?:you may )?put it on either the top or the bottom of your deck(.*)$/))){
     const rest = pm[1] ? parseEffect(pm[1].replace(/^\.\s*/, '')) : {steps: [], ok: true};
     return {steps: [{op: 'scry', n: 1}].concat(rest.steps), ok: rest.ok};
   }
@@ -497,6 +570,15 @@ function parseStatic(text){
   if((m = t.match(/^this character can't be chosen by opponents/))) return Object.assign(out, {flag: 'ward'});
   if((m = t.match(/^this character can't sing songs/))) return Object.assign(out, {flag: 'cantSing'});
   if((m = t.match(/^this character can't be dealt damage/))) return Object.assign(out, {flag: 'noDamage'});
+  if((m = t.match(/^this character can't \{e\} to sing songs/))) return Object.assign(out, {flag: 'cantSing'});
+  if((m = t.match(/^(?:during your turn, )?you may (?:ink|put) an additional card(?: into your inkwell)?(?: this turn)?/))) return Object.assign(out, {extraInk: 1});
+  if((m = t.match(/^characters with cost (\d+) or less can't challenge (this character|your characters)/))) return Object.assign(out, {protCost: +m[1], scope: m[2] === 'this character' ? 'self' : 'own'});
+  if((m = t.match(/^this character gets ([+-]\d+) \{(s|w|l)\} for each (.+)$/))){ const c = parseCount(m[3]); if(c) return Object.assign(out, {aura: {sel: {mode: 'self'}, mods: [{stat: m[2], n: +m[1], per: c}]}}); }
+  if((m = t.match(/^for each (.+?), you pay (\d+) \{i\} less to play this character/))){ const c = parseCount(m[1]); if(c) return Object.assign(out, {costRed: {n: +m[2], per: c, self: true, what: 'character'}}); }
+  if((m = t.match(/^your ((?:[a-z]+, )+(?:and|or) [a-z]+) characters (?:get|gain) ([+-]\d+) \{(s|w|l)\}$/))){
+    const subs = m[1].split(/,\s*(?:and |or )?|\s+(?:and|or)\s+/).map(x => x.trim()).filter(Boolean);
+    return Object.assign(out, {aura: {sel: {mode: 'all', side: 'own', types: ['character'], subtypes: subs}, mods: [{stat: m[3], n: +m[2]}]}});
+  }
   const p = parseSel(t);
   if(p){
     const rest = t.slice(p.len).trim();
@@ -506,6 +588,10 @@ function parseStatic(text){
       const mods = [{stat: m[2], n: +m[1]}]; if(m[3]) mods.push({stat: m[4], n: +m[3]});
       return Object.assign(out, {aura: {sel, mods}});
     }
+    if((m = rest.match(/^(?:gain|gains|have|has) (rush|evasive|ward|bodyguard|support|reckless|alert|challenger \+\d+|resist \+\d+) and (rush|evasive|ward|bodyguard|support|reckless|alert|challenger \+\d+|resist \+\d+)$/))){
+      return Object.assign(out, {aura: {sel, kws: [parseKeyword(m[1]), parseKeyword(m[2])]}});
+    }
+    if((m = rest.match(/^gets? ([+-]\d+) \{(s|w|l)\} for each (.+)$/))){ const c = parseCount(m[3]); if(c) return Object.assign(out, {aura: {sel, mods: [{stat: m[2], n: +m[1], per: c}]}}); }
     if((m = rest.match(/^(?:gain|gains|have|has) (rush|evasive|ward|bodyguard|support|reckless|alert|challenger \+\d+|resist \+\d+)$/))){
       const k = parseKeyword(m[1]);
       return Object.assign(out, {aura: {sel, kw: k}});
@@ -621,5 +707,5 @@ function stripName(full, name){
   return t.trim();
 }
 
-G.ABIL = {compileAbilities, parseTrigger, parseSubject, parseEffect, parseStatic, parseKeyword, parseSel, parseCosts, parseCond, clean, sym};
+G.ABIL = {parseCount, compileAbilities, parseTrigger, parseSubject, parseEffect, parseStatic, parseKeyword, parseSel, parseCosts, parseCond, clean, sym};
 })(typeof window !== 'undefined' ? window : globalThis);
