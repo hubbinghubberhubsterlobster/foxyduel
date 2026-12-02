@@ -610,7 +610,7 @@ function renderGame(){
   const sideZone = P => { const list = P.play.filter(c => !g.isType(c, 'character')); return list.length ? `<div class="side"><span class="sidelbl">Gegenstände &amp; Orte</span><div class="sidecards">${list.map(c => slotHTML(c, {play: true, cls: deco(c, 'play')})).join('')}</div></div>` : ''; };
   const notChar = c => !g.isType(c, 'character');
   const loreBar = P => `<div class="lorebar" data-z="${P.id === OP ? 'op' : 'me'}-lorebar"><div class="bar"><i style="width:${Math.min(100, P.lore / RULES.WIN_LORE * 100)}%;background:var(--lore)"></i></div></div>`;
-  const inkTxt = P => `💧${P.inkwell.filter(c => !c.exerted).length}/${P.inkwell.length}`;
+  const inkTxt = P => `💧${P.inkwell.filter(c => !c.exerted).length}/${P.inkwell.length}${P.drops ? ' 🔹' + P.drops : ''}`;
   let prompt = '';
   if(ch && ch.kind === 'target') prompt = `<div class="prompt"><span class="grow">🎯 ${esc(ch.prompt)} ${ch.max > 1 ? `(${UI.sel.length}/${ch.max})` : ''}</span>
       ${ch.max > 1 || ch.intent === 'sing' ? `<button class="btn sm pri" onclick="confirmTargets()">OK</button>` : ''}${ch.min === 0 ? `<button class="btn sm" onclick="UI.sel=[];confirmTargets()">Keins</button>` : ''}</div>`;
@@ -659,7 +659,7 @@ function inkRow(P, isOpp){
   const pile = `<div class="pile" data-z="${isOpp ? 'op' : 'me'}-discard" onclick="event.stopPropagation();showPile(${P.id})" title="Ablage ansehen">
     <div class="pilecard">${top ? cardHTML({uid: 0, id: top.id, under: []}) : '<div class="card pempty">🗑</div>'}</div>
     <div class="pilelbl">Ablage<br><b>${P.discard.length}</b></div></div>`;
-  return `<div class="zone ink ${isOpp ? 'opp' : 'me'}"><span class="inklbl">💧 ${ready}/${P.inkwell.length}</span>${cards || '<span class="empty">Tintenvorrat leer</span>'}${pile}</div>`;
+  return `<div class="zone ink ${isOpp ? 'opp' : 'me'}"><span class="inklbl">💧 ${ready}/${P.inkwell.length}${P.drops ? `<br><span title="Tintentropfen">🔹 ${P.drops} Tropfen</span>` : ''}</span>${cards || '<span class="empty">Tintenvorrat leer</span>'}${pile}</div>`;
 }
 function toolHTML(){
   return `<div class="tool"><b style="font-size:12px">🔧 Werkzeug</b>
@@ -719,7 +719,7 @@ function actionMenu(inst){
   const btn = (label, fn) => ({label, fn});
   const items = [];
   const once = t => L.find(a => a.type === t);
-  if(once('play')) items.push(btn(`🃏 Ausspielen (${once('play').cost} Tinte)`, () => decideWith(once('play'))));
+  if(once('play')) items.push(btn(`🃏 Ausspielen (${once('play').cost} Tinte${g.players[ME].drops ? ', Tropfen zählen mit' : ''})`, () => decideWith(once('play'))));
   const sh = L.filter(a => a.type === 'shift');
   if(sh.length) items.push(btn(`🔁 Gestaltwandel (${sh[0].cost} Tinte)`, () => sh.length === 1 ? decideWith(sh[0]) : pickMode('Auf welche Figur?', sh.map(a => a.onto), u => decideWith(sh.find(a => a.onto === u)), inst)));
   const sg = L.filter(a => a.type === 'sing');

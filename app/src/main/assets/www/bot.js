@@ -61,6 +61,8 @@ function evalSteps(g, steps, p, src){
       case 'nextCostRed': v += 0.8; break;
       case 'playFree': v += 2.5; break;
       case 'moveDamage': v += 1; break;
+      case 'getDrop': v += st.who === 'each' ? 0.3 : 1.1 * st.n; break;
+      case 'lookSplit': v += 1.5; break;
       case 'oppChoose': v += g.players[1 - p].play.some(c => g.isType(c, 'character')) ? 2 : 0; break;
       case 'toDeckBottom': v += opp.length ? Math.max(...opp.map(c => value(g, c))) * 0.8 : 0; break;
       case 'mill': v -= 0.2 * st.n; break;
@@ -158,6 +160,7 @@ class Bot {
       }
       case 'yesno':
         if(req.intent === 'bodyguard') return false;
+        if(req.intent === 'scryTop') return true;
         if(req.intent === 'unlessBottom'){ const f = g.find(req.uid); return f ? value(g, f.inst) < 2.8 * req.n * 0.6 : true; }
         if(req.step) return evalSteps(g, [Object.assign({}, req.step, {may: false})], this.ownerOf(g, req), null) >= 0;
         return true;

@@ -36,7 +36,7 @@ function compile(k){
     full: k.name + (k.ver ? ' – ' + k.ver : ''),
     fullDe: (k.nameDe || k.name) + ((k.verDe || k.ver) ? ' – ' + (k.verDe || k.ver) : ''),
     subRaw: k.sub, sub: (k.sub || []).map(s => s.toLowerCase()),
-    quest: /^Q/.test(String(k.s || '')) || /ink drop|illumineer|the vine/i.test(k.txt || ''),
+    quest: /^Q/.test(String(k.s || '')),
     kw: a.kw, abil: a.abil, action: a.action, auto: a.auto, manual: a.manual
   });
 }
