@@ -175,6 +175,7 @@ class Game {
     if(cond.oppHasExerted && !this.players[this.opp(p)].play.some(c => c.exerted && this.isType(c, 'character'))) return false;
     if(cond.oppHasDamaged && !this.players[this.opp(p)].play.some(c => c.damage > 0 && this.isType(c, 'character'))) return false;
     if(cond.hasDrop && !(P.drops > 0)) return false;
+    if(cond.selfMinDamage != null && !(inst && inst.damage >= cond.selfMinDamage)) return false;
     if(cond.removedDrop && !(inst && inst.dropsUsed > 0)) return false;
     if(cond.playedSub && !this.log.some(e => e.t === 'play' && e.turn === this.turn && e.p === p && this.def(e.id).type === 'Character' && this.hasSub(this.def(e.id), cond.playedSub))) return false;
     if(cond.allInkExerted && P.inkwell.some(c => !c.exerted)) return false;
@@ -381,6 +382,8 @@ class Game {
       const action = await this.ctrl[p].decide(this, p);
       if(!action || action.type === 'end'){
         // Reckless: muss herausfordern, wenn möglich
+        const adv = this.legal(p).filter(a => a.type === 'quest' && this.has(this.find(a.uid).inst, 'adventurous'));
+        if(adv.length && !(action && action.force)){ await this.emit({t: 'note', p, text: 'Abenteuerlustig: Eine Figur muss noch erkunden.'}); if(this.ctrl[p].isBot){ await this.act(p, adv[0]); continue; } continue; }
         const reck = this.legal(p).filter(a => a.type === 'challenge' && this.has(this.find(a.uid).inst, 'reckless'));
         if(reck.length && !(action && action.force)){ await this.emit({t: 'note', p, text: 'Impulsiv: Eine Figur muss noch herausfordern.'}); if(this.ctrl[p].isBot){ await this.act(p, reck[0]); continue; } continue; }
         break;
@@ -446,7 +449,7 @@ class Game {
       const d = this.def(c);
       if(d.type === 'Character'){
         if(this.readyDry(c) && !this.has(c, 'cantQuest') && !this.has(c, 'reckless')) out.push({type: 'quest', uid: c.uid});
-        if(!c.exerted && (c.dry || this.has(c, 'rush')) && !this.has(c, 'cantChallenge'))
+        if(!c.exerted && (c.dry || this.has(c, 'rush')) && !this.has(c, 'cantChallenge') && !this.has(c, 'adventurous'))
           for(const t of this.challengeTargets(c)) out.push({type: 'challenge', uid: c.uid, target: t.uid});
         for(const l of P.play) if(this.isType(l, 'location') && c.loc !== l.uid){
           let mc = this.def(l).move || 0;
@@ -654,13 +657,16 @@ class Game {
     await this.trig('challenged', {p: tgt.owner, inst: tgt, other: att, loc: tgt.loc});
     if(this.zoneOf(att) !== 'play' || this.zoneOf(tgt) !== 'play'){ await this.check(); return; }
     this.inChallenge = {att: att.uid, tgt: tgt.uid};
-    const aStr = this.str(att) + (+this.has(att, 'challenger') || 0);
-    const dStr = this.isType(tgt, 'location') ? 0 : this.str(tgt);
+    const wpd = q => this.auras().some(({src, a}) => a.wpDamage && src.owner === q);
+    const aStr = (wpd(att.owner) ? this.wp(att) : this.str(att)) + (+this.has(att, 'challenger') || 0);
+    const dStr = this.isType(tgt, 'location') ? 0 : (wpd(tgt.owner) ? this.wp(tgt) : this.str(tgt));
     let toT = Math.max(0, aStr - (+this.has(tgt, 'resist') || 0));
     if(this.has(tgt, 'noChallengeDmg')) toT = 0;
+    if(toT && this.shieldUse(tgt)) toT = 0;
     let toA = Math.max(0, dStr - (+this.has(att, 'resist') || 0));
     let toT0 = null;
     if(this.has(att, 'noChallengeDmg')) toA = 0;
+    if(toA && this.shieldUse(att)) toA = 0;
     this.inChallenge = null;
     if(toT) this.dmgTurn[tgt.owner] = this.turn;
     if(toA) this.dmgTurn[att.owner] = this.turn;
@@ -692,15 +698,21 @@ class Game {
   async win(p, why){ if(this.over) return; this.over = true; this.winner = p; this.overReason = why; }
   async lose(p, why){ return this.win(this.opp(p), why); }
 
+  shieldUse(inst){
+    if(!this.has(inst, 'shieldOppTurn') || this.active === inst.owner) return false;
+    if(inst.usedThisTurn.shield === this.turn) return false;
+    inst.usedThisTurn.shield = this.turn; return true;
+  }
   async damage(inst, n, opts = {}){
     if(this.zoneOf(inst) !== 'play' || n <= 0) return 0;
     if(this.has(inst, 'noDamage')) return 0;
+    if(this.shieldUse(inst)){ await this.emit({t: 'note', p: inst.owner, text: this.def(inst).full + ' nimmt keinen Schaden.'}); return 0; }
     const real = opts.counters ? n : Math.max(0, n - (+this.has(inst, 'resist') || 0));
     if(!real) return 0;
     inst.damage += real;
     this.dmgTurn[inst.owner] = this.turn;
     await this.emit({t: 'damage', p: inst.owner, uid: inst.uid, id: inst.id, n: real, src: opts.src && opts.src.uid});
-    await this.trig('damaged', {p: inst.owner, inst, n: real, other: opts.src, loc: inst.loc});
+    await this.trig('damaged', {p: inst.owner, inst, n: real, other: opts.src, loc: inst.loc, byAction: opts.byAction});
     return real;
   }
   // Karte aus ihrer aktuellen Zone nehmen (Spiel, Ablage, Hand …); beim Verlassen des Spiels Zustand zurücksetzen
@@ -774,6 +786,7 @@ class Game {
     if(sp.obj && !(info.other && this.matchesAny(info.other, sp.obj, src.owner, src))) return false;
     if(sp.inChallenge && !info.inChallenge) return false;
     if(sp.underSelf && !(subj && subj.uid === src.uid)) return false;
+    if(sp.byAction === 'own' && info.byAction !== src.owner) return false;
     if(sp.attacker && !info.attacker) return false;
     if(sp.defender && info.attacker) return false;
     return true;
@@ -903,6 +916,32 @@ class Game {
         return true;
       }
       case 'noop': return true;
+      case 'inkToHand': {
+        if(!P.inkwell.length) return false;
+        this.noUndo = true;
+        const pick = await this.ask(p, {kind: 'cards', prompt: 'Karte aus dem Tintenvorrat auf die Hand nehmen (optional)', cards: P.inkwell.map(c => c.uid), ids: P.inkwell.map(c => c.id), min: 0, max: 1});
+        const c = P.inkwell.find(x => x.uid === (pick || [])[0]);
+        if(c){ P.inkwell.splice(P.inkwell.indexOf(c), 1); c.exerted = false; P.hand.push(c); await this.emit({t: 'reveal', p, uid: c.uid, id: c.id, to: 'Hand', from: 'Tintenvorrat'}); }
+        if(st.exertAll) for(const x of P.inkwell) x.exerted = true;
+        return true;
+      }
+      case 'revealMatch': {
+        const others = this.all().filter(c => this.isType(c, 'character') && (!ctx.src || c.uid !== ctx.src.uid));
+        if(!others.length) return false;
+        const t = await this.ask(p, {kind: 'target', prompt: 'Andere Figur wählen', options: others.map(c => c.uid), min: 1, max: 1, intent: 'help'});
+        const tc = others.find(c => c.uid === (t || [])[0]); if(!tc) return false;
+        const nm = this.def(tc).name;
+        const match = P.hand.filter(c => this.def(c).type === 'Character' && this.def(c).name === nm);
+        if(!match.length) return false;
+        await this.emit({t: 'reveal', p, uid: match[0].uid, id: match[0].id, to: 'Hand (gezeigt)'});
+        await this.draw(p, 1); return true;
+      }
+      case 'handTo': {
+        const q = this.active, Q = this.players[q];
+        if(Q.hand.length > st.n) await this.discardChoose(q, Q.hand.length - st.n, ctx.src);
+        else if(Q.hand.length < st.n) await this.draw(q, st.n - Q.hand.length);
+        return true;
+      }
       case 'getDrop': for(const q of whoList(st.who)){ this.players[q].drops = (this.players[q].drops || 0) + st.n; await this.emit({t: 'note', p: q, text: (q === -1 ? '' : '') + (q === p ? 'Erhält ' : 'Gegner erhält ') + st.n + ' Tintentropfen (jetzt ' + this.players[q].drops + ')'}); } return true;
       case 'lookSplit': {
         const top = ctx.look || []; if(!top.length) return false;
@@ -1037,7 +1076,7 @@ class Game {
       case 'moveDamage': {
         const from = await this.targets(Object.assign({}, st.from), ctx, {op: 'heal'});
         const a = from[0]; if(!a || !a.damage) return false;
-        const to = await this.targets(Object.assign({}, st.to), ctx, {op: 'damage', n: st.n});
+        const to = await this.targets(Object.assign({}, st.to), ctx, {op: st.to.mode === 'self' ? 'heal' : 'damage', n: st.n});
         const b = to[0]; if(!b) return false;
         const n = Math.min(st.n, a.damage); a.damage -= n; b.damage += n;
         await this.emit({t: 'heal', p: a.owner, uid: a.uid, id: a.id, n}); await this.emit({t: 'damage', p: b.owner, uid: b.uid, id: b.id, n});
@@ -1068,14 +1107,14 @@ class Game {
       if(this.over) return true;
       if(st.alt){
         const d = this.def(t), f = st.alt.filter;
-        if((f.name && d.name.toLowerCase() === f.name) || (f.subtype && this.hasSub(d, f.subtype))){
+        if((f.name && d.name.toLowerCase() === f.name) || (f.subtype && this.hasSub(d, f.subtype)) || (f.damaged === true && t.damage > 0) || (f.damaged === false && !t.damage) || (f.exerted && t.exerted)){
           const alt = Object.assign({}, st.alt.step); if(alt.sel && (alt.sel.mode === 'self' || alt.sel.mode === 'ref')) alt.sel = {mode: 'ref'};
           await this.step(alt, Object.assign({}, ctx, {last: [t]}));
           continue;
         }
       }
       switch(st.op){
-        case 'damage': await this.damage(t, st.nExpr ? this.count(st.nExpr, ctx.src, p, ctx.last) : st.per ? st.n * this.count(st.per, ctx.src, p, ctx.last) : st.n, {counters: st.counters, src: ctx.src}); break;
+        case 'damage': await this.damage(t, st.nExpr ? this.count(st.nExpr, ctx.src, p, ctx.last) : st.per ? st.n * this.count(st.per, ctx.src, p, ctx.last) : st.n, {counters: st.counters, src: ctx.src, byAction: ctx.isAction ? p : (ctx.byAction != null ? ctx.byAction : undefined)}); break;
         case 'heal': { const n = Math.min(t.damage, st.per ? st.n * this.count(st.per, ctx.src, p, ctx.last) : st.n); t.damage -= n; this._amount = (this._amount || 0) + n; if(n){ await this.emit({t: 'heal', p: t.owner, uid: t.uid, id: t.id, n}); await this.trig('heal', {p, inst: t, n}); } break; }
         case 'banish': await this.banish(t, {}); break;
         case 'toHand': { const from = this.takeOut(t); this.players[t.owner].hand.push(t); await this.emit({t: 'toHand', p: t.owner, uid: t.uid, id: t.id}); if(from === 'play'){ await this.trig('returnedToHand', {p: t.owner, inst: t}); await this.trig('leavesPlay', {p: t.owner, inst: t}); } break; }
@@ -1132,7 +1171,7 @@ class Game {
 }
 
 /* ---------- Texte für Anzeige ---------- */
-const KW_DE = {rush: 'Rasant', evasive: 'Wendig', bodyguard: 'Beschützen', ward: 'Behütet', support: 'Unterstützen', reckless: 'Impulsiv', vanish: 'Verschwinden', alert: 'Alarmiert', challenger: 'Herausfordern', resist: 'Robust', singer: 'Singen', singTogether: 'Gemeinsam singen', shift: 'Gestaltwandel', boost: 'Stärken', challengeReady: 'darf bereite Figuren herausfordern', cantBeChallenged: 'kann nicht herausgefordert werden'};
+const KW_DE = {adventurous: 'Abenteuerlustig', rush: 'Rasant', evasive: 'Wendig', bodyguard: 'Beschützen', ward: 'Behütet', support: 'Unterstützen', reckless: 'Impulsiv', vanish: 'Verschwinden', alert: 'Alarmiert', challenger: 'Herausfordern', resist: 'Robust', singer: 'Singen', singTogether: 'Gemeinsam singen', shift: 'Gestaltwandel', boost: 'Stärken', challengeReady: 'darf bereite Figuren herausfordern', cantBeChallenged: 'kann nicht herausgefordert werden'};
 function kwDe(k, v){ return (KW_DE[k] || k) + (typeof v === 'number' ? ' +' + v : ''); }
 function fmtMod(st){ const nm = {s: 'Stärke', w: 'Willenskraft', l: 'Legende'}; let t = (st.n > 0 ? '+' : '') + st.n + ' ' + nm[st.stat]; if(st.also) t += ', ' + (st.also.n > 0 ? '+' : '') + st.also.n + ' ' + nm[st.also.stat]; return t + (st.dur === 'turn' ? ' (diesen Zug)' : ''); }
 function describeStep(st, g){

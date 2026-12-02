@@ -63,6 +63,7 @@ function evalSteps(g, steps, p, src){
       case 'moveDamage': v += 1; break;
       case 'getDrop': v += st.who === 'each' ? 0.3 : 1.1 * st.n; break;
       case 'lookSplit': v += 1.5; break;
+      case 'inkToHand': v -= 3; break;
       case 'oppChoose': v += g.players[1 - p].play.some(c => g.isType(c, 'character')) ? 2 : 0; break;
       case 'toDeckBottom': v += opp.length ? Math.max(...opp.map(c => value(g, c))) * 0.8 : 0; break;
       case 'mill': v -= 0.2 * st.n; break;

@@ -23,7 +23,7 @@ function clean(t){
 }
 
 /* ---------------- Keywords ---------------- */
-const KW_FLAGS = ['rush', 'evasive', 'bodyguard', 'ward', 'support', 'reckless', 'vanish', 'alert'];
+const KW_FLAGS = ['rush', 'evasive', 'bodyguard', 'ward', 'support', 'reckless', 'vanish', 'alert', 'adventurous'];
 function parseKeyword(text){
   const t = clean(text);
   let m;
@@ -189,6 +189,7 @@ function parseCond(c){
   if((m = c.match(/^if you(?:'ve)? played a song this turn(?:\.)?$/))) return {playedSong: true};
   if((m = c.match(/^if one of your characters (?:took|was dealt) damage this turn(?:\.)?$/))) return {ownDamagedThisTurn: true};
   if((m = c.match(/^if you have an? (item|location) in play$/))) return {haveType: m[1]};
+  if((m = c.match(/^if (?:this character|she|he|it) has (\d+) or more damage$/))) return {selfMinDamage: +m[1]};
   if((m = c.match(/^(?:while|if) you have an ink drop$/))) return {hasDrop: true};
   if((m = c.match(/^if you removed an ink drop to play (?:her|him|it|them|this character|this action|this item|this card)$/))) return {removedDrop: true};
   if((m = c.match(/^if you(?:'ve)? played (\w+) or more characters this turn$/))) return {playedChar: num(m[1])};
@@ -328,7 +329,8 @@ function parseClauseInner(t){
   if((m = M(s, /^put (.+?) on the bottom of (?:their|its|your)(?: players?'s?)? decks?(?: in any order)?/))){ const p = fullSel(m[1]); if(p) { const _r = ret({op: 'toDeckBottom', sel: p.sel}); if(_r) return _r; } }
   if((m = M(s, /^put (.+?) on (?:the )?top of (?:their|its|your) (?:player's )?deck/))){ const p = fullSel(m[1]); if(p) { const _r = ret({op: 'toDeckTop', sel: p.sel}); if(_r) return _r; } }
   if((m = M(s, /^give (.+?) ([+-]\d+) \{(s|w|l)\}/))){ const p = fullSel(m[1]); if(p) { const _r = ret({op: 'mod', sel: p.sel, stat: m[3], n: +m[2], dur: parseDur(s)}); if(_r) return _r; } }
-  if((m = M(s, /^give (.+?) (rush|evasive|ward|bodyguard|support|reckless|alert|challenger \+\d+|resist \+\d+)/))){ const p = parseSel(m[1]); const k = parseKeyword(m[2]); if(p && k) { const _r = ret({op: 'grant', sel: p.sel, kw: k.k, v: k.v, dur: parseDur(s)}); if(_r) return _r; } }
+  if((m = M(s, /^give (.+?) ([+-]\d+) \{(s|w|l)\} and (rush|evasive|ward|bodyguard|support|reckless|alert|challenger \+\d+|resist \+\d+)/))){ const p = fullSel(m[1]), k = parseKeyword(m[4]); if(p && k){ const _r = ret({op: 'seq', steps: [{op: 'mod', sel: p.sel, stat: m[3], n: +m[2], dur: parseDur(s)}, {op: 'grant', sel: {mode: 'ref'}, kw: k.k, v: k.v, dur: parseDur(s)}]}); if(_r) return _r; } }
+  if((m = M(s, /^give (.+?) (rush|evasive|ward|bodyguard|support|reckless|alert|challenger \+\d+|resist \+\d+)/))){ const p = fullSel(m[1]); const k = parseKeyword(m[2]); if(p && k) { const _r = ret({op: 'grant', sel: p.sel, kw: k.k, v: k.v, dur: parseDur(s)}); if(_r) return _r; } }
   if((m = M(s, /^you may put a card from your hand into your inkwell(?: facedown)?( and exerted)?/))) { const _r = ret({op: 'inkFromHand', exerted: !!m[1], may: true}); if(_r) return _r; }
   if((m = M(s, /^put a card from your hand into your inkwell(?: facedown)?( and exerted)?/))) { const _r = ret({op: 'inkFromHand', exerted: !!m[1]}); if(_r) return _r; }
   if((m = M(s, /^(?:chosen opponent|each opponent) reveals their hand/))) { const _r = ret({op: 'revealHand'}); if(_r) return _r; }
@@ -345,6 +347,7 @@ function parseClauseInner(t){
   if((m = M(s, /^put one (into your hand|on either the top or the bottom of your deck) and the other into your inkwell facedown and exerted/))) { const _r = ret({op: 'lookSplit', first: /hand/.test(m[1]) ? 'hand' : 'topOrBottom', rest: 'inkwell'}); if(_r) return _r; }
   if((m = M(s, /^each player reveals the top card of their deck\. if it's an? (character|action|item|location|song) card, they may put it into their hand\. otherwise, put it on the bottom of their deck/))) { const _r = ret({op: 'revealTop', type: m[1], other: 'bottom', who: 'each'}); if(_r) return _r; }
   if((m = M(s, /^(?:chosen|each) opponent reveals their hand and discards an? (non-character|non-action|non-song|song|action|item|character|location) card of their choice/))) { const _r = ret({op: 'handDisrupt', filter: m[1], theirChoice: true}); if(_r) return _r; }
+  if((m = M(s, /^choose another character and reveal a character card in your hand\. if they have the same name, draw a card/))){ const _r = ret({op: 'revealMatch'}); if(_r) return _r; }
   // gemischte Klauseln
   if((m = M(s, /^ready all cards in your inkwell/))) { const _r = ret({op: 'readyInk'}); if(_r) return _r; }
   if((m = M(s, /^each player puts the top (\w+) cards? of their deck into their inkwell(?: facedown)?( and exerted)?/))) { const _r = ret({op: 'inkTop', n: num(m[1]), who: 'each', exerted: !!m[2]}); if(_r) return _r; }
@@ -390,6 +393,8 @@ function parseClauseInner(t){
   if((m = M(s, /^remove up to (\d+) damage from any number of chosen characters/))) { const _r = ret({op: 'heal', n: +m[1], sel: {mode: 'chosen', side: 'any', types: ['character'], count: 99, upTo: true}}); if(_r) return _r; }
   if((m = M(s, /^remove (\d+) damage each from up to (\w+) chosen characters/))) { const _r = ret({op: 'heal', n: +m[1], sel: {mode: 'chosen', side: 'any', types: ['character'], count: num(m[2]), upTo: true}}); if(_r) return _r; }
   if((m = M(s, /^(?:look at|reveal) (?:chosen|each) opponent's hand/))) { const _r = ret({op: 'revealHand'}); if(_r) return _r; }
+  if((m = M(s, /^(?:you may )?move (?:up to )?(\w+) damage(?: counters?)? from (.+?) to this character$/))){ const a = fullSel(m[2]); if(a){ const _r = ret({op: 'moveDamage', n: num(m[1]), from: a.sel, to: {mode: 'self'}}); if(_r) return _r; } }
+  if((m = M(s, /^(?:you may )?move all damage(?: counters?)? from this character to (chosen [a-z ]*character)$/))){ const b = fullSel(m[1]); if(b){ const _r = ret({op: 'moveDamage', n: 99, from: {mode: 'self'}, to: b.sel}); if(_r) return _r; } }
   if((m = M(s, /^(?:you may )?move (?:up to )?(\w+) damage(?: counters?)? from (.+?) to (chosen [a-z ]*character)$/))){ const a = fullSel(m[2]), b = fullSel(m[3]); if(a && b) { const _r = ret({op: 'moveDamage', n: num(m[1]), from: a.sel, to: b.sel}); if(_r) return _r; } }
   // "wähle X und Y" / "wähle X"
   if((m = M(s, /^choose (.+?) and (.+)$/))){ const a = parseSel(m[1]), b = parseClause(m[2]); if(a && a.len >= m[1].length - 1 && b) { const _r = ret({op: 'seq', steps: [{op: 'choose', sel: a.sel}, b]}); if(_r) return _r; } }
@@ -448,6 +453,9 @@ function parseClauseInner(t){
 function parseEffect(text){
   let t = clean(text).replace(/\.$/, '');
   let pm;
+  if((pm = t.match(/^(you may )?choose another character and reveal a character card in your hand\. if they have the same name, draw a card$/))) return {steps: [{op: 'revealMatch', may: !!pm[1]}], ok: true};
+  if((pm = t.match(/^if they have more than (\w+) cards in their hand, they choose and discard cards until they have \w+\. if they have fewer than \w+ cards in their hand, they draw until they have \w+$/))) return {steps: [{op: 'handTo', n: num(pm[1]), who: 'active'}], ok: true};
+  if((pm = t.match(/^you may look at the cards in your inkwell and then you may return one to your hand\. if you do either, exert all cards in your inkwell$/))) return {steps: [{op: 'inkToHand', exertAll: true, may: true}], ok: true};
   if((pm = t.match(/^each player reveals the top card of their deck\. if it's an? (character|action|item|location|song) card, they may put it into their hand\. otherwise, put it on the (top|bottom) of their deck(.*)$/))){
     const rest = pm[3] ? parseEffect(pm[3].replace(/^\.\s*/, '')) : {steps: [], ok: true};
     return {steps: [{op: 'revealTop', type: pm[1], other: pm[2], who: 'each'}].concat(rest.steps), ok: rest.ok};
@@ -488,8 +496,15 @@ function parseEffect(text){
   let ok = true;
   const sentences = t.split(/\.\s+/);
   for(const sent of sentences){
-    let s = sent.trim();
+    let s = sent.trim().replace(/^then,? (?=if )/, '');
     if(!s) continue;
+    let im0;
+    if((im0 = s.match(/^if (?:that|the chosen) character (has damage|is damaged|has no damage|is exerted), (.+?),? instead$/))){
+      const prev = [...steps].reverse().find(x => x.sel && x.sel.mode === 'chosen');
+      let alt = parseClause(im0[2]); let dm;
+      if(!alt && (dm = im0[2].match(/^deal (\d+) damage$/))) alt = {op: 'damage', n: +dm[1], sel: {mode: 'ref'}};
+      if(prev && alt){ prev.alt = {filter: /no damage/.test(im0[1]) ? {damaged: false} : /exerted/.test(im0[1]) ? {exerted: true} : {damaged: true}, step: alt}; continue; }
+    }
     // "If …, <effekt>" mit Bedingung
     let cond = null, m;
     if(!/,/.test(s) && (m = s.match(/^(if you have a character here) (.+)$/))) s = m[1] + ', ' + m[2];
@@ -501,6 +516,12 @@ function parseEffect(text){
     const parts = s.split(/,? then,? |, and (?=(?:draw|gain|deal|banish|return|ready|exert|each|remove|put|they|you|chosen|this|it)\b)| and (?=(?:draw|gain|each opponent|they|you may|you gain|get \d|it gains|it gets|this character gets|deal|chosen (?:character|opposing))\b)|; /);
     // "if a villain character is chosen, they get +3 {s} instead" / "if the chosen character is named X, …"
     let im;
+    if((im = s.match(/^if (?:that|the chosen) character (has damage|is damaged|has no damage|is exerted), (.+?),? instead$/))){
+      const prev = [...steps].reverse().find(x => x.sel && x.sel.mode === 'chosen');
+      let alt = parseClause(im[2]); let dm;
+      if(!alt && (dm = im[2].match(/^deal (\d+) damage$/))) alt = {op: 'damage', n: +dm[1], sel: {mode: 'ref'}};
+      if(prev && alt){ prev.alt = {filter: /no damage/.test(im[1]) ? {damaged: false} : /exerted/.test(im[1]) ? {exerted: true} : {damaged: true}, step: alt}; continue; }
+    }
     if(cond && /\binstead$/.test(s)){
       const prev = steps[steps.length - 1];
       let y = parseClause(s.replace(/,? instead$/, ''));
@@ -646,6 +667,7 @@ function parseTriggerClause(c){
   }
   if(/^you play this (?:character|item|location) on top of|^you shift this character/.test(t)) return null;
   if(/^(?:you )?ready this character$/.test(t)) return [{ev: 'readied', who: 'self'}];
+  if((m = t.match(/^one of your actions deals damage to (an opposing character|a character|an opposing character or location)$/))) return [{ev: 'damaged', who: 'sel', sel: {mode: 'all', side: /opposing/.test(m[1]) ? 'opp' : 'any', types: /location/.test(m[1]) ? ['character', 'location'] : ['character']}, byAction: 'own'}];
   if((m = t.match(/^(you|an opponent|your opponent|each opponent|a player|any player|one of your opponents) (.+)$/))){
     const pe = playerEvent(m[2]);
     if(!pe) return null;
@@ -706,6 +728,8 @@ function parseStatic(text){
   if(/^you may have up to \d+ copies|^you may have any number of cards named/.test(t)) return {cond: null, noop: true};
   if(/^a character with cost \d+ or more can \{e\} to sing this song for free/.test(t)) return {cond: null, noop: true};
   if(/^(?:this song|this action) can be sung by/.test(t)) return {cond: null, noop: true};
+  if(/^during each opponent's turn, the first time this character would/.test(t)) return {cond: null, flag: 'shieldOppTurn'};
+  if(/^during challenges, your characters deal damage with their/.test(t) && /\{w\} instead of their \{s\}$/.test(t)) return {cond: null, wpDamage: 'own'};
   if((m = t.match(/^(during your turn|during an opponent's turn|while [^,]+|if [^,]+), (.+)$/))){ cond = parseCond(m[1]); if(!cond) return null; t = m[2]; }
   if((m = t.match(/^(.+?),? (during your turn|while .+)$/))){ const c = parseCond(m[2]); if(c){ cond = c; t = m[1]; } }
   const out = {cond};
@@ -726,6 +750,8 @@ function parseStatic(text){
   if((m = t.match(/^this character can't ready at the start of your turn$/))) return Object.assign(out, {flag: 'cantReady'});
   if((m = t.match(/^once during your turn, you pay (\d+) \{i\} less for the next (character|item|action|song|location|card) you play this turn$/))) return Object.assign(out, {costRed: {n: +m[1], what: m[2], once: true}});
   if((m = t.match(/^if (.+?), you can play this character for free$/))){ const c = parseCond('if ' + m[1]); if(c) return Object.assign(out, {cond: c, costRed: {n: 99, what: 'character', self: true}}); return null; }
+  if((m = t.match(/^(?:during each opponent's turn, )?the first time this character would (?:take|be dealt) damage(?: during each opponent's turn)?, (?:she|he|it|they|this character) takes? no damage instead$/))) return Object.assign(out, {flag: 'shieldOppTurn'});
+  if((m = t.match(/^during challenges, your characters deal damage with their \{w\} instead of their \{s\}$/))) return Object.assign(out, {wpDamage: 'own'});
   if((m = t.match(/^you can play this character for free$/))) return Object.assign(out, {costRed: {n: 99, what: 'character', self: true}});
   if((m = t.match(/^this character may enter play exerted$/))) return Object.assign(out, {flag: 'mayEnterExerted'});
   if((m = t.match(/^all characters lose rush and can't gain rush$/))) return Object.assign(out, {globalNo: 'rush'});
@@ -821,6 +847,11 @@ function compileAbilities(card){
     }
     const effectText = stripName(a.effect || a.fullText || '', a.name);
     const full = a.fullText || effectText;
+    let om0;
+    if(type === 'activated' && (om0 = clean(effectText).match(/^once (?:during your turn|per turn),? you may (.+?) to (.+)$/))){
+      const cost = parseCosts(om0[1]), e = parseEffect(om0[2]);
+      if(cost.ok && e.ok){ abil.push({kind: 'activated', name: a.name || '', text: full, cost, steps: e.steps, ok: true, oncePerTurn: true}); continue; }
+    }
     if(type === 'activated'){
       let costs = a.costs || a.costsText, eff = effectText;
       if(!costs){ const m = sym(full).match(/^(.*?)\s[–—-]\s(.*)$/); if(m){ costs = stripName(m[1], a.name); eff = m[2]; } }
@@ -847,11 +878,16 @@ function compileAbilities(card){
       if(pre.yourTurn !== undefined) cond = Object.assign({}, cond || {}, {yourTurn: pre.yourTurn});
       if(pre.cond) cond = Object.assign({}, cond || {}, pre.cond);
       if(tp.specs.some(sp => sp.atLoc)) cond = Object.assign({}, cond || {}, {selfAtLoc: true});
-      const e = parseEffect(body);
-      const okCond = !(m && /^if /.test(tp.body) && !cond);
+      let e = parseEffect(body);
+      let okCond = !(m && /^if /.test(tp.body) && !cond);
+      if(!okCond){ const e2 = parseEffect(tp.body); if(e2.ok){ e = e2; okCond = true; cond = pre.yourTurn !== undefined ? {yourTurn: pre.yourTurn} : (pre.cond || null); } }
       abil.push({kind: 'triggered', name: a.name || '', text: full, on: tp.specs, cond, once: !!pre.once, steps: okCond ? e.steps : [{op: 'manual', text: tp.body}], ok: e.ok && okCond});
       if(!(e.ok && okCond)) manualText.push(full);
       continue;
+    }
+    if(type === 'triggered' && !/^(when|whenever|at the)/.test(ce)){
+      const st0 = parseStatic(effectText);
+      if(st0){ abil.push(Object.assign({kind: 'static', name: a.name || '', text: full, ok: true}, st0)); continue; }
     }
     if(type === 'triggered' || /^(when|whenever|at the)/.test(ce)){
       abil.push({kind: 'triggered', name: a.name || '', text: full, on: null, steps: [{op: 'manual', text: full}], ok: false});
