@@ -158,7 +158,7 @@ class Game {
     if(cond.minChars != null){ const n = P.play.filter(c => this.isType(c, 'character') && (!cond.other || !inst || c.uid !== inst.uid) && (!cond.subtype || this.def(c).sub.includes(cond.subtype) || this.def(c).sub.includes(cond.subtype.replace(/s$/, '')))).length; if(n < cond.minChars) return false; }
     if(cond.minHand != null && P.hand.length < cond.minHand) return false;
     if(cond.maxHand != null && P.hand.length > cond.maxHand) return false;
-    if(cond.haveNamed && !P.play.some(c => (!inst || c.uid !== inst.uid) && this.def(c).name.toLowerCase() === cond.haveNamed)) return false;
+    if(cond.haveNamed && !P.play.some(c => (!inst || c.uid !== inst.uid) && this.descMatch(cond.haveNamed, c, inst))) return false;
     if(cond.haveType && !P.play.some(c => this.isType(c, cond.haveType))) return false;
     if(cond.oppMoreHand && !(this.players[this.opp(p)].hand.length > P.hand.length)) return false;
     if(cond.playedSong && !this.songsThisTurn) return false;
@@ -207,7 +207,7 @@ class Game {
     if(sel.damaged === false && inst.damage) return false;
     if(sel.exerted === true && !inst.exerted) return false;
     if(sel.exerted === false && inst.exerted) return false;
-    if(sel.subtype && !d.sub.includes(sel.subtype) && !d.sub.includes(sel.subtype.replace(/s$/, ''))) return false;
+    if(sel.subtype && !this.descMatch(sel.subtype, inst, src)) return false;
     if(sel.subtypes && !sel.subtypes.some(x => d.sub.includes(x) || d.sub.includes(x.replace(/s$/, '')))) return false;
     if(sel.name && d.name.toLowerCase() !== sel.name) return false;
     if(sel.maxCost != null && d.cost > sel.maxCost) return false;
@@ -785,7 +785,7 @@ class Game {
         if(sp.sel.song === true && !d.sub.includes('song')) return false;
         if(sp.sel.song === false && d.sub.includes('song')) return false;
         if(sp.sel.other && subj.uid === src.uid) return false;
-        if(sp.sel.subtype && !this.hasSub(d, sp.sel.subtype)) return false;
+        if(sp.sel.subtype && !this.descMatch(sp.sel.subtype, subj, src)) return false;
         if(sp.sel.name && d.name.toLowerCase() !== sp.sel.name) return false;
         if(sp.sel.maxCost != null && d.cost > sp.sel.maxCost) return false;
         if(sp.sel.second){ const n = this.log.filter(e => e.t === 'play' && e.turn === this.turn && e.p === info.p && (!sp.sel.types || sp.sel.types.includes(this.def(e.id).type.toLowerCase()))).length; if(n !== 2) return false; }
@@ -810,7 +810,23 @@ class Game {
     const save = sel.here; const s2 = Object.assign({}, sel, {here: undefined});
     return this.matches(inst, s2, ctrl, src) && (save === undefined || true);
   }
-  hasSub(d, sub){ sub = sub.toLowerCase(); return d.sub.includes(sub) || d.sub.includes(sub.replace(/s$/, '')) || (sub === 'seven dwarfs' && d.sub.includes('seven dwarfs')); }
+  // Beschreibung wie "princess or queen", "character with singer", "exerted character named sulley", "item", "mama odie here"
+  descMatch(desc, c, src){
+    const d = this.def(c);
+    return String(desc).toLowerCase().split(/ or |, /).some(alt0 => {
+      let a = alt0.trim().replace(/^(?:a|an|another) /, '');
+      if(/^exerted /.test(a)){ if(!c.exerted) return false; a = a.slice(8); }
+      if(/ here$/.test(a)){ if(!src || c.loc !== src.uid) return false; a = a.slice(0, -5); }
+      let m;
+      if((m = a.match(/^(?:(.*?) )?(?:character|item|location|card) named (.+)$/))){ const n = m[2]; if(!(d.name.toLowerCase() === n || d.full.toLowerCase() === n || d.name.toLowerCase().startsWith(n))) return false; a = (m[1] || '').trim(); if(!a) return true; }
+      if((m = a.match(/^(?:(.*?) )?character with (\w+)$/))) return this.isType(c, 'character') && !!this.has(c, m[2]) && (!m[1] || this.hasSub(d, m[1]));
+      if(['character', 'item', 'location', 'action'].includes(a)) return this.isType(c, a);
+      a = a.replace(/ (?:character|item|location)$/, '');
+      if(this.hasSub(d, a) || (d.color || '').toLowerCase().includes(a)) return true;
+      return d.name.toLowerCase() === a || d.full.toLowerCase() === a;
+    });
+  }
+  hasSub(d, sub){ sub = sub.toLowerCase(); if(/ or | and /.test(sub)) return sub.split(/ or | and /).some(x => this.hasSub(d, x.trim())); return d.sub.includes(sub) || d.sub.includes(sub.replace(/s$/, '')) || (sub === 'seven dwarfs' && d.sub.includes('seven dwarfs')); }
   async trig(ev, info){
     for(const tt of this.tempTrigs.slice()){
       if(tt.turn !== this.turn) continue;
@@ -862,6 +878,8 @@ class Game {
     if(sel.mode === 'self') return ctx.src && this.zoneOf(ctx.src) === 'play' ? [ctx.src] : [];
     if(sel.mode === 'ref'){
       const anyZone = ['toHand', 'toDeck', 'toDeckTop', 'toDeckBottom', 'inkSel'].includes(step.op);
+      // "banish him/her/it" am Anfang einer Fähigkeit meint die Quellkarte selbst
+      if(ctx.selfRef && !(ctx.last || []).length && ctx.src) return this.zoneOf(ctx.src) === 'play' ? [ctx.src] : [];
       return (ctx.last || []).filter(c => { const z = this.zoneOf(c); return z === 'play' || (anyZone && z === 'discard'); });
     }
     if(sel.mode === 'other') return ctx.other && this.zoneOf(ctx.other) === 'play' ? [ctx.other] : [];
@@ -878,6 +896,7 @@ class Game {
     return out.filter(c => this.zoneOf(c) === 'play');
   }
   async resolve(steps, ctx){
+    if(ctx.selfRef === undefined) ctx.selfRef = !((ctx.last && ctx.last.length) || ctx.other);
     ctx.last = ctx.last || (ctx.other ? [ctx.other] : []);
     if(!ctx.nested){ this._amount = 0; ctx.nested = true; }
     let prevDone = true;
@@ -1188,15 +1207,18 @@ class Game {
       }
       case 'scry': {
         const top = P.deck.splice(0, st.n); if(!top.length) return false;
-        const pick = await this.ask(p, {kind: 'cards', prompt: st.n === 1 ? 'Oben lassen? (auswählen = oben, sonst unter das Deck)' : 'Welche Karte kommt oben aufs Deck? (Rest unter das Deck)', cards: top.map(c => c.uid), ids: top.map(c => c.id), min: st.n === 1 ? 0 : 1, max: 1});
+        const pick = await this.ask(p, {kind: 'cards', intent: 'scry', prompt: top.length === 1 ? 'Oberste Karte: oben lassen oder unter das Deck?' : 'Welche Karten bleiben oben? (Rest kommt unter das Deck)', cards: top.map(c => c.uid), ids: top.map(c => c.id), min: 0, max: top.length});
         const keep = top.filter(c => (pick || []).includes(c.uid)), rest = top.filter(c => !keep.includes(c));
         P.deck.unshift(...keep); P.deck.push(...rest);
-        await this.emit({t: 'look', p, n: top.length, ids: top.map(c => c.id)});
+        await this.emit({t: 'note', p, text: keep.length + ' oben, ' + rest.length + ' unter das Deck.'});
         return true;
       }
       case 'chooseOne': {
-        const pick = await this.ask(p, {kind: 'option', prompt: 'Wähle eine Option', options: st.options.map(o => o.label), steps: st.options.map(o => o.steps), src: ctx.src && ctx.src.uid});
-        const o = st.options[pick || 0];
+        // Optionen ohne mögliche Ziele dürfen nicht gewählt werden (es muss möglichst viel passieren)
+        const feasible = o => { const f = o.steps[0]; if(!f || !f.sel || f.sel.mode !== 'chosen') return true; try { return this.candidates(f.sel, ctx).length > 0; } catch(e){ return true; } };
+        let opts = st.options.filter(feasible); if(!opts.length) opts = st.options;
+        const pick = opts.length === 1 ? 0 : await this.ask(p, {kind: 'option', prompt: 'Wähle eine Option', options: opts.map(o => o.label), steps: opts.map(o => o.steps), src: ctx.src && ctx.src.uid});
+        const o = opts[pick || 0];
         await this.emit({t: 'note', p, text: 'Gewählt: ' + o.label});
         await this.resolve(o.steps, Object.assign({}, ctx, {look: null}));
         return true;
@@ -1251,6 +1273,7 @@ class Game {
     }
     // Zielbasierte Effekte
     const ts = await this.targets(st.sel, ctx, st);
+    ctx.selfRef = false;
     if(!ts.length) return false;
     ctx.last = ts;
     for(const t of ts){

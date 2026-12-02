@@ -29,6 +29,34 @@ function compact(c, d){
   };
 }
 
+/* ---------- Plausibilitätsprüfung: unsinnig erkannte Effekte lieber von Hand als falsch ---------- */
+function sanityCheck(list){
+  const SUBS = new Set(), NAMES = [];
+  for(const d of list){ for(const s of d.sub || []) SUBS.add(s); NAMES.push(d.name.toLowerCase()); }
+  const INKS = ['amber', 'amethyst', 'emerald', 'ruby', 'sapphire', 'steel'];
+  const KW = ['singer', 'evasive', 'ward', 'rush', 'bodyguard', 'support', 'reckless', 'resist', 'challenger', 'shift', 'vanish', 'alert', 'boost'];
+  const okDesc = desc => String(desc).toLowerCase().split(/ or |, | and /).every(a0 => {
+    let a = a0.trim().replace(/^(?:a|an|another) /, '').replace(/^exerted /, '').replace(/ here$/, ''), m;
+    if((m = a.match(/^(?:(.*?) )?(?:character|item|location|card) named (.+)$/))){ if(!NAMES.some(n => n.startsWith(m[2]))) return false; a = (m[1] || '').trim(); if(!a) return true; }
+    if((m = a.match(/^(?:(.*?) )?character with (\w+)$/))) return KW.includes(m[2]) && (!m[1] || SUBS.has(m[1]));
+    if(['character', 'item', 'location', 'action'].includes(a)) return true;
+    a = a.replace(/ (?:character|item|location)$/, '');
+    return SUBS.has(a) || SUBS.has(a.replace(/s$/, '')) || INKS.includes(a) || NAMES.includes(a);
+  });
+  const bad = v => { if(Array.isArray(v)) return v.some(bad); if(!v || typeof v !== 'object') return false;
+    for(const [k, x] of Object.entries(v)){
+      if(['subtype', 'lackSub', 'moveFree', 'haveNamed'].includes(k) && typeof x === 'string' && x !== 'that' && !okDesc(x)) return true;
+      if(typeof x === 'number' && !isFinite(x)) return true;
+      if(x && typeof x === 'object' && bad(x)) return true;
+    } return false; };
+  for(const d of list){
+    let changed = false;
+    for(const a of d.abil || []) if(a.ok && bad(Object.assign({}, a, {name: null, text: null}))){ a.ok = false; changed = true; d.manual.push(a.name || a.text); if(a.steps) a.steps = [{op: 'manual', text: G.ABIL.clean(a.text)}]; }
+    if(d.action && d.action.ok && bad(d.action.steps)){ d.action.ok = false; changed = true; d.manual.push('Aktion'); d.action.steps = [{op: 'manual', text: G.ABIL.clean(d.action.text || d.txt)}]; }
+    if(changed) d.auto = false;
+  }
+}
+
 /* ---------- kompakt → Spieldefinition ---------- */
 function compile(k){
   const a = G.ABIL.compileAbilities({type: k.type, abilities: k.ab, effects: k.ef, keywordAbilities: k.kwa, fullText: k.txt});
@@ -70,6 +98,7 @@ const CARDS = {
     this.sets = data.sets || {};
     this.date = data.date;
     this.list = data.cards.map(compile);
+    sanityCheck(this.list);
     this.defs = new Map(this.list.map(d => [d.id, d]));
     this.byName = new Map();
     for(const d of this.list){

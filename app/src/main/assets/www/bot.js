@@ -180,7 +180,11 @@ class Bot {
           if(req.op === 'heal') v = c.damage;
           if(req.op === 'ready') v = c.exerted ? value(g, c) : -1;
           if(req.op === 'support') v = c.exerted ? -1 : g.loreOf(c) + g.str(c);
+          // Effekte ohne Wirkung vermeiden (schon erschöpft / unbeschädigt …)
+          if(req.op === 'exert' && c.exerted) v = harm ? -60 : v;
+          if((req.op === 'heal' || req.op === 'moveDamageFrom') && !c.damage) v = -60;
           const mine = c.owner === owner;
+          if(v <= -60) return -60;
           return harm ? (mine ? -100 - v : v) : (mine ? v : -100 - v);
         };
         const sorted = opts.slice().sort((a, b) => sc(b) - sc(a));
@@ -190,6 +194,7 @@ class Bot {
       }
       case 'cards': {
         const items = req.cards.map((u, i) => ({u, d: g.defs.get(req.ids[i])}));
+        if(req.intent === 'scry'){ const ink = g.players[req.p != null ? req.p : g.active].inkwell.length; return items.filter(x => x.d.cost <= ink + 1 && defValue(x.d) >= 2).map(x => x.u); }
         items.sort((a, b) => defValue(b.d) - defValue(a.d));
         if(req.min === 0 && req.intent === 'discard' && /Tintenfass/.test(req.prompt || '')) return [items[items.length - 1].u];
         if(req.intent === 'discard') items.reverse();

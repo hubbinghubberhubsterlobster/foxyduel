@@ -836,6 +836,20 @@ function showChoice(){
     };
     return draw();
   }
+  if(r.kind === 'cards' && r.intent === 'scry'){
+    const top = new Set(r.cards);
+    const draw = () => {
+      openOverlay(`<div class="sheet"><h3>${esc(r.prompt)}</h3>
+        <div class="cardgrid">${r.cards.map((u, i) => `<div class="slot" style="display:flex;flex-direction:column;gap:6px;align-items:center">${cardHTML({uid: u, id: r.ids[i], under: []})}
+          <div class="row"><button class="btn sm ${top.has(u) ? 'pri' : ''}" data-t="${u}">⬆ Oben</button><button class="btn sm ${top.has(u) ? '' : 'pri'}" data-b="${u}">⬇ Unten</button></div></div>`).join('')}</div>
+        <div class="acts"><button class="btn pri" id="mk">Fertig</button></div></div>`, true);
+      for(const b of document.querySelectorAll('#overlay [data-t]')) b.onclick = () => { top.add(+b.dataset.t); if(r.cards.length === 1) return finish(); draw(); };
+      for(const b of document.querySelectorAll('#overlay [data-b]')) b.onclick = () => { top.delete(+b.dataset.b); if(r.cards.length === 1) return finish(); draw(); };
+      $('#mk').onclick = finish;
+    };
+    const finish = () => { closeOverlay(); UI.choice = null; ch.res(r.cards.filter(u => top.has(u))); };
+    return draw();
+  }
   if(r.kind === 'cards'){
     const sel = new Set();
     const draw = () => {
