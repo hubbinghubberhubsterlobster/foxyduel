@@ -35,4 +35,5 @@ export const cards = [
   C({name:'Cat', version:'Pirate', type:'Character', color:'Ruby', cost:3, strength:3, willpower:3, lore:1, abilities:[{type:'triggered', fullText:'PUNY PIRATE! During your turn, whenever this character banishes another character in a challenge, you may deal 2 damage to chosen opposing character.'}]}),
   C({name:'Riddle', type:'Action', color:'Amber', cost:1, effects:['Name a card. Reveal the top card of your deck. If it\'s the named card, put it into your hand.']}),
   C({name:'Sage', version:'Partial', type:'Character', color:'Amber', cost:2, strength:1, willpower:2, lore:1, abilities:[tr('When you play this character, draw a card. Count the number of characters you have in play.')]}),
+  C({name:'Elephant', version:'Wonder', type:'Character', color:'Amber', cost:4, strength:2, willpower:4, lore:1, abilities:[kw('Evasive'), st('Your other characters with Evasive gain “⟳, 1 ⬡ — Draw a card and gain 1 lore.”')]}),
 ];

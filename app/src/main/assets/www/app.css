@@ -162,3 +162,24 @@ label.f{display:block;font-size:12px;color:var(--tx2);margin:10px 0 4px}
 .zone.ink .inklbl{font-size:12px;font-weight:700;color:#9fd0ff;margin-right:10px;white-space:nowrap}
 .zone.ink .slot:has(.inked){z-index:2;margin-left:4px!important;margin-right:4px}
 .card.inked{box-shadow:0 0 0 2px #4aa3ff,0 0 14px #4aa3ff88}
+
+/* Effekt-Übersicht */
+#spot .spotin{display:flex;flex-direction:column;align-items:center;max-height:calc(100vh - 120px);overflow:auto;max-width:100%}
+#spot.own{background:#05061077}
+#spot .gsec{margin-top:14px;font-size:12px;letter-spacing:1px;text-transform:uppercase;color:var(--tx2)}
+#spot .ggrid{display:flex;flex-wrap:wrap;gap:12px;justify-content:center;margin-top:8px;max-width:min(900px,94vw)}
+#spot .gitem{display:flex;flex-direction:column;align-items:center;gap:4px;animation:pop .35s both}
+#spot .gitem:nth-child(2){animation-delay:.08s}#spot .gitem:nth-child(3){animation-delay:.16s}#spot .gitem:nth-child(4){animation-delay:.24s}#spot .gitem:nth-child(n+5){animation-delay:.3s}
+#spot .mini{--cw:min(22vw,120px);--ch:calc(var(--cw)*1.4);position:relative;width:var(--cw);height:var(--ch)}
+#spot .mini .card{position:relative}
+#spot .glabs{display:flex;flex-wrap:wrap;gap:4px;justify-content:center;max-width:min(42vw,200px)}
+#spot .big .glabs{position:absolute;left:0;right:0;bottom:-14px;z-index:4}
+#spot .glab{background:#111a;border:1px solid var(--line);border-radius:8px;padding:2px 7px;font-size:12px;font-weight:700;white-space:nowrap}
+#spot .glab.bad{background:#5a1420;border-color:#a3283c;color:#ffd0d6}
+#spot .glab.ok{background:#11402b;border-color:#2e9e62;color:#c9ffe4}
+#spot .glab.lore{background:#4a3a0e;border-color:#c9a227;color:#ffe9a6}
+#spot .glab.trig{background:#2c1d4f;border-color:#7a55c7;color:#e5d9ff}
+#spot .gchips{display:flex;flex-wrap:wrap;gap:6px;justify-content:center;margin-top:12px;max-width:min(760px,94vw)}
+#spot .gchips span{background:#0b0e1d;border:1px solid var(--line);border-radius:999px;padding:4px 10px;font-size:13px}
+#spot .cards.small .big{--cw:min(30vw,22vh,220px)}
+#spot .spotin{scrollbar-width:thin;scrollbar-color:#ffffff33 transparent}

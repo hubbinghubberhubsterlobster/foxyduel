@@ -171,6 +171,8 @@ function parseClause(t){
   if((m = s.match(new RegExp('^each player draws ' + W + ' cards?')))) return ret({op: 'draw', n: num(m[1]), who: 'each'});
   if((m = s.match(new RegExp('^each opponent draws ' + W + ' cards?')))) return ret({op: 'draw', n: num(m[1]), who: 'opp'});
   if((m = s.match(/^draw cards until you have (\w+) cards in your hand/))) return ret({op: 'drawTo', n: num(m[1])});
+  if((m = s.match(/^each player with fewer than (\w+) cards in their hand draws until they have \w+/))) return ret({op: 'drawTo', n: num(m[1]), who: 'each'});
+  if((m = s.match(/^each opponent with fewer than (\w+) cards in their hand draws until they have \w+/))) return ret({op: 'drawTo', n: num(m[1]), who: 'opp'});
   // Abwerfen
   if((m = s.match(new RegExp('^(?:choose and )?discard ' + W + ' cards?(?: at random)?')))) return ret({op: 'discard', n: num(m[1]), who: 'self', random: /random/.test(m[0])});
   if((m = s.match(new RegExp('^each opponent chooses and discards ' + W + ' cards?')))) return ret({op: 'discard', n: num(m[1]), who: 'opp'});
@@ -271,6 +273,10 @@ function parseEffect(text){
   if((pm = t.match(/^(?:you may )?pay (\d+) \{i\} to (.+)$/))){
     const rest = parseEffect(pm[2]);
     return {steps: [{op: 'payInk', n: +pm[1], may: true}].concat(rest.steps.map(x => Object.assign(x, {ifPrev: true}))), ok: rest.ok};
+  }
+  if((pm = t.match(/^(?:you may )?choose an opposing character\. if you do, draw (\w+) cards? unless that character's player puts that card on the bottom of their deck(.*)$/))){
+    const rest = pm[2] ? parseEffect(pm[2].replace(/^\.\s*/, '')) : {steps: [], ok: true};
+    return {steps: [{op: 'unlessBottom', n: num(pm[1]), may: /^you may/.test(t)}].concat(rest.steps), ok: rest.ok};
   }
   // "choose one: • A • B"
   const co = t.match(/^(?:(.*?)\.?\s*)?choose one:?\s*•\s*(.+)$/);
@@ -389,6 +395,14 @@ function parseStatic(text){
     if((m = rest.match(/^(?:gain|gains|have|has) (rush|evasive|ward|bodyguard|support|reckless|alert|challenger \+\d+|resist \+\d+)$/))){
       const k = parseKeyword(m[1]);
       return Object.assign(out, {aura: {sel, kw: k}});
+    }
+    if((m = rest.match(/^gains? "(.+?)\.?"$/))){
+      const inner = m[1], cm = inner.match(/^(.*?)\s[–—-]\s(.*)$/);
+      if(cm){
+        const cost = parseCosts(cm[1]), e = parseEffect(cm[2]);
+        if(cost.ok && e.ok) return Object.assign(out, {aura: {sel, grant: {kind: 'activated', name: 'verliehen', text: inner, cost, steps: e.steps, ok: true}}});
+      }
+      return null;
     }
     if((m = rest.match(/^can't (quest|challenge)(?: or (quest|challenge))?$/))) return Object.assign(out, {aura: {sel, flags: [m[1], m[2]].filter(Boolean).map(x => 'cant' + x[0].toUpperCase() + x.slice(1))}});
     if((m = rest.match(/^can't be challenged$/))) return Object.assign(out, {aura: {sel, flags: ['cantBeChallenged']}});

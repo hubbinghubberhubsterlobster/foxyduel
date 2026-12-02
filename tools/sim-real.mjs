@@ -32,7 +32,3 @@ for(let i = 0; i < top.decks.length; i++){
   try { await Promise.race([g.start(), new Promise((_, rej) => setTimeout(() => rej(new Error('Timeout')), 20000))]); } catch(e){ terr++; console.log('TOPDECK-FEHLER', top.decks[i].name, String(e.stack).split('\n').slice(0, 2).join(' | ')); }
 }
 console.log('Top-Deck-Partien Fehler:', terr);
-// Kartentexte + Parser-Ergebnis für gezielte Karten (Fehlersuche)
-for(const d of CARDS.list.filter(d => /^(Dumbo|Hades|Demona|Pepita|Luisa Madrigal|Rapunzel)$/.test(d.name) && /Flying Elephant|Ninth Wonder|Looking for a Deal|Scourge|Watchful|Pushing Through|Confident Climber|Outgoing Artist/.test(d.ver))){
-  console.log('KARTE', d.full, '| TEXT:', JSON.stringify(d.txt), '\n   ABIL:', JSON.stringify(d.abil.map(a => ({k: a.kind, on: a.on, ok: a.ok, cond: a.cond, aura: a.aura, flag: a.flag, steps: a.steps}))));
-}

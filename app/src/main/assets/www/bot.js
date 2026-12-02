@@ -64,6 +64,7 @@ function evalSteps(g, steps, p, src){
       case 'oppChoose': v += g.players[1 - p].play.some(c => g.isType(c, 'character')) ? 2 : 0; break;
       case 'toDeckBottom': v += opp.length ? Math.max(...opp.map(c => value(g, c))) * 0.8 : 0; break;
       case 'mill': v -= 0.2 * st.n; break;
+      case 'unlessBottom': v += g.players[1 - p].play.some(c => g.isType(c, 'character')) ? 2 : 0; break;
       case 'inkFromHand': v += 1; break;
     }
   }
@@ -131,7 +132,7 @@ class Bot {
 
     // 5) Fähigkeiten von Gegenständen/Orten
     for(const a of byType('activate')){
-      const c = g.find(a.uid).inst, d = g.def(c), ab = d.abil[a.idx];
+      const c = g.find(a.uid).inst, d = g.def(c), ab = g.abilitiesOf(c)[a.idx];
       if(!ab.ok) continue;
       if(d.type === 'Character' && g.loreOf(c) > 0 && ab.cost.exert) continue;
       if(evalSteps(g, ab.steps, p, c) - ab.cost.ink * 0.5 - (ab.cost.banishSelf ? value(g, c) : 0) > 0.5) return pick(a);
@@ -157,6 +158,7 @@ class Bot {
       }
       case 'yesno':
         if(req.intent === 'bodyguard') return false;
+        if(req.intent === 'unlessBottom'){ const f = g.find(req.uid); return f ? value(g, f.inst) < 2.8 * req.n * 0.6 : true; }
         if(req.step) return evalSteps(g, [Object.assign({}, req.step, {may: false})], this.ownerOf(g, req), null) >= 0;
         return true;
       case 'target': {

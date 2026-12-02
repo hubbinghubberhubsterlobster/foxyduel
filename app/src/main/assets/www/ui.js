@@ -58,7 +58,7 @@ function slotHTML(inst, opt = {}){
   const g = UI.game;
   let loc = '';
   if(g && opt.play && inst.loc){ const f = g.find(inst.loc); if(f) loc = `<div class="locmark">📍${esc(shortNm(f.inst))}</div>`; }
-  return `<div class="slot ${opt.play && inst.exerted ? 'ex' : ''}">${cardHTML(inst, opt)}${loc}</div>`;
+  return `<div class="slot ${opt.play && inst.exerted ? 'ex' : ''}" ${inst.uid ? `data-t="${inst.uid}"` : ''}>${cardHTML(inst, opt)}${loc}</div>`;
 }
 
 /* ---------- Toasts & Banner ---------- */
@@ -292,15 +292,122 @@ async function onEvent(ev, g){
     else if(UI.curOpp.length) UI.lastOpp = UI.curOpp.slice();
   }
   if(g.active === OP || ev.p === OP) UI.curOpp.push(ev);
+  // Gruppen: alles, was aus einer Handlung folgt, sammeln und zusammen zeigen
+  if(ev.t === 'groupStart'){
+    if(UI.grp){ UI.grp.depth++; UI.grp.items.push(ev); }
+    else UI.grp = {start: ev, items: [], depth: 0};
+    return;
+  }
+  if(ev.t === 'groupEnd'){
+    if(!UI.grp) return;
+    if(UI.grp.depth > 0){ UI.grp.depth--; return; }
+    const gr = UI.grp; UI.grp = null;
+    renderGame();
+    await showGroup(gr, g);
+    return;
+  }
   UI.hot = ev.uid || null;
   renderGame();
+  if(UI.grp){
+    UI.grp.items.push(ev);
+    // Karten fliegen sichtbar an ihren Platz, bevor die Übersicht kommt
+    if(['play', 'shift', 'banish', 'toHand', 'discard', 'inkEffect'].includes(ev.t)) await sleep(SPEEDS[SET.speed] ? ANIM_MS : 120);
+    return;
+  }
   if(ev.t === 'turnStart'){ await banner(ev.p === ME ? 'Dein Zug' : 'Zug des Gegners', SPEEDS[SET.speed] ? 1000 : 500); return; }
   if(ev.t === 'over'){ showGameOver(ev); return; }
   const oppAction = g.active === OP || (ev.p === OP && ['trigger', 'activate', 'manual'].includes(ev.t));
   if(oppAction){
     if(MINOR.has(ev.t) || UI.skipTurn || (SPEEDS[SET.speed] === 0 && !SET.step)){ toast((ICON[ev.t] || '•') + ' ' + evText(ev), 1500); return; }
+    if(ev.t === 'ink') await sleep(ANIM_MS);
     await spotlight(ev);
   } else if(SET.myTurnFx && !MINOR.has(ev.t)) toast((ICON[ev.t] || '•') + ' ' + evText(ev), 1600);
+}
+
+/* ---------- Effekt-Übersicht einer Gruppe ---------- */
+function groupTitle(st, items){
+  const who = st.p === ME ? 'Du' : 'Gegner', n = id => '„' + nm(id) + '“';
+  const d = D(st.id);
+  const sung = items.find(e => e.t === 'play' && e.uid === st.uid && e.sung);
+  switch(st.kind){
+    case 'play': case 'sing': case 'singTogether':
+      if(d && d.type === 'Action') return who + (st.p === ME ? ' spielst ' : ' spielt ') + (d.sub.includes('song') ? 'das Lied ' : 'die Aktion ') + n(st.id) + (sung ? ' (gesungen)' : '');
+      return who + (st.p === ME ? ' spielst ' : ' spielt ') + n(st.id);
+    case 'shift': return who + (st.p === ME ? ' spielst ' : ' spielt ') + n(st.id) + ' per Gestaltwandel auf ' + n(st.targetId);
+    case 'quest': return n(st.id) + ' erkundet';
+    case 'challenge': return n(st.id) + ' fordert ' + n(st.targetId) + ' heraus';
+    case 'activate': return n(st.id) + ' nutzt ' + (st.name || 'eine Fähigkeit');
+    case 'trigger': return n(st.id) + ' löst aus' + (st.name ? ': ' + st.name : '');
+    case 'move': return n(st.id) + ' bewegt sich zu ' + n(st.targetId);
+    case 'boost': return n(st.id) + ': Stärken';
+  }
+  return n(st.id);
+}
+function groupEffects(gr){
+  const st = gr.start, per = new Map(), chips = [];
+  const add = (uid, id, lab, cls) => { if(uid == null && id == null) return; const k = uid || ('i' + id); if(!per.has(k)) per.set(k, {uid, id, labels: []}); per.get(k).labels.push({lab, cls: cls || ''}); };
+  const draws = {0: [], 1: 0};
+  for(const e of gr.items){
+    switch(e.t){
+      case 'play': if(e.uid !== st.uid) add(e.uid, e.id, '🃏 ausgespielt', 'ok'); break;
+      case 'shift': if(e.uid !== st.uid) add(e.uid, e.id, '🔁 Gestaltwandel', 'ok'); break;
+      case 'quest': add(e.uid, e.id, '+' + e.lore + ' ◊', 'lore'); break;
+      case 'clash': add(e.target, e.targetId, '−' + e.dealt, 'bad'); add(e.uid, e.id, '−' + e.taken, 'bad'); break;
+      case 'damage': add(e.uid, e.id, '−' + e.n + ' Schaden', 'bad'); break;
+      case 'heal': add(e.uid, e.id, '+' + e.n + ' geheilt', 'ok'); break;
+      case 'banish': add(e.uid, e.id, '☠ verbannt', 'bad'); break;
+      case 'toHand': add(e.uid, e.id, '↩ auf die Hand', 'bad'); break;
+      case 'toDeck': add(e.uid, e.id, '↺ ins Deck', 'bad'); break;
+      case 'exert': add(e.uid, e.id, '↷ erschöpft' + (e.why ? ' (' + e.why + ')' : ''), ''); break;
+      case 'ready': add(e.uid, e.id, '↺ bereit', 'ok'); break;
+      case 'buff': add(e.uid, e.id, e.text, 'ok'); break;
+      case 'discard': add(e.uid, e.id, '🗑 abgeworfen', 'bad'); break;
+      case 'reveal': add(e.uid, e.id, '→ ' + e.to, 'ok'); break;
+      case 'inkEffect': add(e.uid, e.id, '→ Tintenvorrat', ''); break;
+      case 'move': add(e.uid, e.id, '📍 bewegt', ''); break;
+      case 'groupStart': if(e.kind === 'trigger' && e.uid !== st.uid) add(e.uid, e.id, '⚡ ' + (e.name || 'löst aus'), 'trig'); break;
+      case 'activate': if(e.uid !== st.uid) add(e.uid, e.id, '⚙ ' + (e.name || 'Fähigkeit'), 'trig'); break;
+      case 'lore': chips.push((e.p === ME ? 'Du' : 'Gegner') + ' +' + e.n + ' ◊ (jetzt ' + e.total + ')'); break;
+      case 'loreLoss': chips.push((e.p === ME ? 'Du verlierst ' : 'Gegner verliert ') + e.n + ' ◊'); break;
+      case 'draw': if(e.p === ME) draws[0].push(e.id); else draws[1]++; break;
+      case 'look': chips.push('👁 ' + (e.p === ME ? 'Du schaust' : 'Gegner schaut') + ' ' + e.n + ' Karte(n) an'); break;
+      case 'note': chips.push('ℹ ' + e.text); break;
+      case 'manual': chips.push('✋ ' + (e.p === ME ? 'von Hand: ' : 'übersprungen: ') + e.text); break;
+    }
+  }
+  if(draws[0].length) chips.push('＋ Du ziehst ' + draws[0].map(id => '„' + nm(id) + '“').join(', '));
+  if(draws[1]) chips.push('＋ Gegner zieht ' + draws[1] + ' Karte' + (draws[1] > 1 ? 'n' : ''));
+  return {per, chips};
+}
+function groupInteresting(gr){
+  return gr.items.some(e => !['play', 'quest', 'lore', 'ink', 'shift', 'note'].includes(e.t) || (e.t === 'play' && e.uid !== gr.start.uid));
+}
+async function showGroup(gr, g){
+  const st = gr.start;
+  const fx = groupEffects(gr);
+  const title = groupTitle(st, gr.items);
+  const opp = st.p === OP || g.active === OP;
+  const interesting = groupInteresting(gr);
+  if(UI.curOpp && opp) {} // bereits protokolliert
+  if(!opp && !interesting){ if(SET.myTurnFx) toast((ICON[st.kind] || '•') + ' ' + title + (fx.chips.length ? ' · ' + fx.chips.join(' · ') : ''), 1700); return; }
+  if(opp && (UI.skipTurn || (SPEEDS[SET.speed] === 0 && !SET.step))){ toast('⚡ ' + title + (fx.per.size ? ' · ' + fx.per.size + ' Karte(n) betroffen' : ''), 1800); return; }
+  const labHTML = k => { const x = fx.per.get(k); return x ? `<div class="glabs">${x.labels.map(l => `<span class="glab ${l.cls}">${esc(l.lab)}</span>`).join('')}</div>` : ''; };
+  const headKeys = [st.uid]; if(st.kind === 'challenge' || st.kind === 'shift') headKeys.push(st.target);
+  let head = bigCard(st.id, labHTML(st.uid));
+  if(st.kind === 'challenge') head += '<div class="vs">⚔</div>' + bigCard(st.targetId, labHTML(st.target));
+  if(st.kind === 'shift') head = bigCard(st.targetId) + '<div class="vs">➜</div>' + bigCard(st.id, labHTML(st.uid));
+  const d = D(st.id);
+  let det = '';
+  if(['trigger', 'activate'].includes(st.kind)) det = abilityText(d, st.name) || st.text || '';
+  else if(d && d.type === 'Action') det = txtOf(d);
+  const others = [...fx.per.entries()].filter(([k]) => !headKeys.includes(k));
+  const grid = others.length ? `<div class="gsec">Auswirkungen</div><div class="ggrid">${others.map(([k, x]) => `<div class="gitem"><div class="mini">${cardHTML({uid: 0, id: x.id, under: []})}</div>${labHTML(k)}</div>`).join('')}</div>` : '';
+  const chips = fx.chips.length ? `<div class="gchips">${fx.chips.map(c => `<span>${esc(c)}</span>`).join('')}</div>` : '';
+  const html = `<div class="who ${st.p === ME ? 'me' : ''}">${st.p === ME ? 'Du' : 'Gegner'}</div>
+    <div class="cards ${others.length > 2 ? 'small' : ''}">${head}</div><div class="cap">${esc(title)}</div>${det ? `<div class="det">${esc(det)}</div>` : ''}${grid}${chips}`;
+  const base = SPEEDS[SET.speed] || 1200;
+  const ms = Math.min(9000, base * (1.2 + 0.35 * others.length + 0.2 * fx.chips.length + (det ? 0.6 : 0))) * (opp ? 1 : 0.7);
+  await showSpot(html, ms, {own: !opp});
 }
 
 function bigCard(id, extra = ''){
@@ -335,24 +442,27 @@ function abilityText(d, name){
 }
 let spotNext = null;
 function spotlight(ev){
+  const ms = SPEEDS[SET.speed] * (['buff', 'exert', 'ready', 'toHand', 'inkEffect', 'reveal', 'discard', 'loreLoss', 'ink'].includes(ev.t) ? 0.6 : 1) * (['trigger', 'manual', 'activate'].includes(ev.t) || (ev.t === 'play' && D(ev.id) && D(ev.id).type === 'Action') ? 1.6 : 1);
+  return showSpot(spotContent(ev), ms, {});
+}
+function showSpot(html, ms, opt){
   return new Promise(async res => {
     const el = $('#spot');
-    const ms = SPEEDS[SET.speed] * (['buff', 'exert', 'ready', 'toHand', 'inkEffect', 'reveal', 'discard', 'loreLoss', 'ink'].includes(ev.t) ? 0.6 : 1) * (['trigger', 'manual', 'activate'].includes(ev.t) || (ev.t === 'play' && D(ev.id) && D(ev.id).type === 'Action') ? 1.6 : 1);
-    el.className = '';
-    el.innerHTML = spotContent(ev) + `<div class="prog"><i></i></div><div class="ctl">
-      <button class="btn sm" id="spPause">${UI.paused || SET.step ? '▶ Weiter' : '⏸ Pause'}</button>
+    el.className = opt.own ? 'own' : '';
+    el.innerHTML = `<div class="spotin">${html}</div><div class="prog"><i></i></div><div class="ctl">
+      <button class="btn sm" id="spPause">${UI.paused || (SET.step && !opt.own) ? '▶ Weiter' : '⏸ Pause'}</button>
       <button class="btn sm" id="spNext">Weiter ›</button>
-      <button class="btn sm ghost" id="spSkip">⏭ Rest des Zuges</button></div>`;
+      ${opt.own ? '' : '<button class="btn sm ghost" id="spSkip">⏭ Rest des Zuges</button>'}</div>`;
     let done = false;
     const finish = () => { if(done) return; done = true; spotNext = null; el.className = 'hidden'; el.innerHTML = ''; res(); };
     spotNext = finish;
     $('#spNext').onclick = finish;
-    $('#spSkip').onclick = () => { UI.skipTurn = true; finish(); };
-    el.onclick = e => { if(e.target === el) finish(); };
+    if($('#spSkip')) $('#spSkip').onclick = () => { UI.skipTurn = true; finish(); };
+    el.onclick = e => { if(e.target === el || e.target.classList.contains('spotin')) finish(); };
     const prog = el.querySelector('.prog i');
-    const wait = SET.step || UI.paused;
+    const wait = (SET.step && !opt.own) || UI.paused;
     $('#spPause').onclick = () => {
-      if(UI.paused || SET.step){ UI.paused = false; finish(); }
+      if(UI.paused || (SET.step && !opt.own)){ UI.paused = false; finish(); }
       else { UI.paused = true; prog.style.transition = 'none'; prog.style.width = '0'; $('#spPause').textContent = '▶ Weiter'; }
     };
     if(wait){ prog.parentNode.style.display = 'none'; return; }
@@ -363,16 +473,85 @@ function spotlight(ev){
   });
 }
 async function replayLast(){
-  const evs = UI.lastOpp.filter(e => !MINOR.has(e.t) && e.t !== 'turnStart');
+  const evs = UI.lastOpp.filter(e => e.t !== 'turnStart');
   if(!evs.length){ toast('Noch kein Gegnerzug zum Wiederholen.'); return; }
   const keep = UI.skipTurn; UI.skipTurn = false;
-  for(const ev of evs){ await spotlight(ev); if(UI.skipTurn) break; }
+  let grp = null;
+  for(const ev of evs){
+    if(UI.skipTurn) break;
+    if(ev.t === 'groupStart'){ if(grp){ grp.depth++; grp.items.push(ev); } else grp = {start: ev, items: [], depth: 0}; continue; }
+    if(ev.t === 'groupEnd'){ if(!grp) continue; if(grp.depth > 0){ grp.depth--; continue; } const gr = grp; grp = null; await showGroup(gr, UI.game); continue; }
+    if(grp){ grp.items.push(ev); continue; }
+    if(!MINOR.has(ev.t)) await spotlight(ev);
+  }
   UI.skipTurn = keep;
 }
 
 /* ---------- Spielfeld zeichnen ---------- */
+function snapBoard(){
+  const m = new Map();
+  for(const el of document.querySelectorAll('#app .slot[data-t]')){
+    const r = el.getBoundingClientRect(); if(!r.width) continue;
+    const card = el.querySelector('.card');
+    m.set(el.dataset.t, {r, html: el.outerHTML, ex: el.classList.contains('ex'), tf: card ? getComputedStyle(card).transform : 'none'});
+  }
+  return m;
+}
+const ANIM_MS = 420;
+function animateBoard(prev){
+  if(!prev || !prev.size && !document.querySelector('#app .slot[data-t]')) return;
+  const g = UI.game;
+  const seen = new Set();
+  const pillRect = sel => { const e = document.querySelector(sel); return e ? e.getBoundingClientRect() : null; };
+  for(const el of document.querySelectorAll('#app .slot[data-t]')){
+    const id = el.dataset.t; seen.add(id);
+    const r = el.getBoundingClientRect(); if(!r.width) continue;
+    const old = prev.get(id);
+    let from = null;
+    if(old) from = old.r;
+    else {
+      // neu im DOM: aus der Hand des Gegners bzw. aus dem eigenen Deck
+      const f = g.find(+id); const owner = f ? f.inst.owner : ME;
+      from = owner === OP ? pillRect('[data-z=op-hand]') : (f && f.zone === 'hand' ? pillRect('[data-z=me-deck]') : pillRect('.hand'));
+      if(from && owner !== OP && f && f.zone !== 'hand') from = null;
+    }
+    if(!from) continue;
+    const dx = (from.left + from.width / 2) - (r.left + r.width / 2), dy = (from.top + from.height / 2) - (r.top + r.height / 2);
+    if(Math.abs(dx) + Math.abs(dy) > 4){
+      const sc = old ? 1 : 0.5;
+      el.animate([{transform: `translate(${dx}px,${dy}px) scale(${sc})`, opacity: old ? 1 : 0.2, zIndex: 20}, {transform: 'none', opacity: 1, zIndex: 20}], {duration: ANIM_MS, easing: 'cubic-bezier(.2,.8,.2,1)'});
+    }
+    // Erschöpfen / Bereitmachen sichtbar drehen
+    const card = el.querySelector('.card');
+    if(old && card && old.ex !== el.classList.contains('ex')){
+      const now = getComputedStyle(card).transform;
+      card.animate([{transform: old.tf}, {transform: now}], {duration: 320, easing: 'ease-out'});
+    }
+  }
+  // Verschwundene Karten: Geist fliegt zum Ziel (Ablage, Hand, Deck)
+  for(const [id, old] of prev){
+    if(seen.has(id)) continue;
+    const f = g.find(+id);
+    let to = null;
+    if(f){
+      const top = f.p.id === OP;
+      if(f.zone === 'discard') to = pillRect(top ? '[data-z=op-discard]' : '[data-z=me-discard]');
+      else if(f.zone === 'hand') to = top ? pillRect('[data-z=op-hand]') : pillRect('.hand');
+      else if(f.zone === 'deck') to = pillRect(top ? '[data-z=op-deck]' : '[data-z=me-deck]');
+    }
+    const ghost = document.createElement('div');
+    ghost.innerHTML = old.html; const gEl = ghost.firstElementChild;
+    Object.assign(gEl.style, {position: 'fixed', left: old.r.left + 'px', top: old.r.top + 'px', margin: 0, zIndex: 35, pointerEvents: 'none'});
+    document.body.appendChild(gEl);
+    const kf = to ? [{transform: 'none', opacity: 1}, {transform: `translate(${(to.left + to.width / 2) - (old.r.left + old.r.width / 2)}px,${(to.top + to.height / 2) - (old.r.top + old.r.height / 2)}px) scale(.25) rotate(-8deg)`, opacity: .2}]
+                  : [{transform: 'none', opacity: 1}, {transform: 'scale(1.15)', opacity: 0, filter: 'blur(2px)'}];
+    const an = gEl.animate(kf, {duration: ANIM_MS + 120, easing: 'cubic-bezier(.5,0,.6,1)'});
+    an.onfinish = () => gEl.remove();
+  }
+}
 function renderGame(){
   const g = UI.game; if(!g || UI.screen !== 'game') return;
+  const prevSnap = snapBoard();
   const me = g.players[ME], op = g.players[OP];
   const myTurn = g.active === ME && !!UI.decide;
   const legal = myTurn ? g.legal(ME) : [];
@@ -397,9 +576,9 @@ function renderGame(){
       ${ch.max > 1 || ch.intent === 'sing' ? `<button class="btn sm pri" onclick="confirmTargets()">OK</button>` : ''}${ch.min === 0 ? `<button class="btn sm" onclick="UI.sel=[];confirmTargets()">Keins</button>` : ''}</div>`;
   else if(ch && ch.kind === 'manual') prompt = `<div class="prompt"><span class="grow">✋ Effekt von Hand ausführen (🔧 Werkzeug ist an)</span><button class="btn sm pri" onclick="manualDone()">Erledigt</button></div>`;
   else if(UI.mode) prompt = `<div class="prompt"><span class="grow">🎯 ${esc(UI.mode.prompt)}</span><button class="btn sm" onclick="UI.mode=null;renderGame()">Abbrechen</button></div>`;
-  const last = g.log.length ? g.log[g.log.length - 1] : null;
+  const last = [...g.log].reverse().find(e => !['groupStart', 'groupEnd'].includes(e.t)) || null;
   $('#app').innerHTML = `<div class="game">
-    <div class="ptop"><span class="who">🤖 Bot</span><span class="lore">${op.lore}◊</span>${loreBar(op)}<span class="pill">✋${op.hand.length}</span><span class="pill">${inkTxt(op)}</span><span class="pill">🂠${op.deck.length}</span><span class="pill" onclick="showPile(${OP})">🗑${op.discard.length}</span></div>
+    <div class="ptop"><span class="who">🤖 Bot</span><span class="lore">${op.lore}◊</span>${loreBar(op)}<span class="pill" data-z="op-hand">✋${op.hand.length}</span><span class="pill">${inkTxt(op)}</span><span class="pill" data-z="op-deck">🂠${op.deck.length}</span><span class="pill" data-z="op-discard" onclick="showPile(${OP})">🗑${op.discard.length}</span></div>
     <div class="field">
       ${inkRow(op, true)}
       <div class="zone small">${zone(op, notChar)}</div>
@@ -417,7 +596,7 @@ function renderGame(){
       ${inkRow(me, false)}
     </div>
     ${prompt}
-    <div class="pbot"><span class="who">🦊 Du</span><span class="lore">${me.lore}◊</span>${loreBar(me)}<span class="pill">${inkTxt(me)}</span><span class="pill">🂠${me.deck.length}</span><span class="pill" onclick="showPile(${ME})">🗑${me.discard.length}</span></div>
+    <div class="pbot"><span class="who">🦊 Du</span><span class="lore">${me.lore}◊</span>${loreBar(me)}<span class="pill">${inkTxt(me)}</span><span class="pill" data-z="me-deck">🂠${me.deck.length}</span><span class="pill" data-z="me-discard" onclick="showPile(${ME})">🗑${me.discard.length}</span></div>
     <div class="hand">${me.hand.map(c => slotHTML(c, {cls: deco(c, 'hand')})).join('') || '<span class="empty sub">Keine Handkarten</span>'}</div>
     <div class="actions">
       <button class="btn pri" ${myTurn && !UI.mode ? '' : 'disabled'} onclick="endTurn()">Zug beenden</button>
@@ -425,6 +604,7 @@ function renderGame(){
   </div>
   ${UI.tool ? toolHTML() : ''}`;
   for(const el of document.querySelectorAll('#app .card[data-uid]')) el.onclick = () => onCardClick(+el.dataset.uid);
+  try { animateBoard(prevSnap); } catch(e){ console.warn(e); }
   if(hoverKey && !document.querySelector('.card:hover')) hoverHide();
 }
 // Tintenvorrat-Reihe wie am Tisch: verdeckt, erschöpfte Tinte quer.
@@ -434,7 +614,7 @@ function inkRow(P, isOpp){
   const ready = P.inkwell.filter(c => !c.exerted).length;
   const cards = P.inkwell.map(c => {
     const open = isOpp && g.active === OP && c.inkedTurn === g.turn;
-    return `<div class="slot ${c.exerted ? 'ex' : ''}">${open ? cardHTML(c, {cls: 'inked'}) : '<div class="card back"></div>'}</div>`;
+    return `<div class="slot ${c.exerted ? 'ex' : ''}" data-t="${c.uid}">${open ? cardHTML(c, {cls: 'inked'}) : '<div class="card back"></div>'}</div>`;
   }).join('');
   return `<div class="zone ink ${isOpp ? 'opp' : 'me'}"><span class="inklbl">💧 ${ready}/${P.inkwell.length}</span>${cards || '<span class="empty">Tintenvorrat leer</span>'}</div>`;
 }
@@ -498,7 +678,7 @@ function actionMenu(inst){
   if(chs.length) items.push(btn('⚔ Herausfordern …', () => pickMode('Wen herausfordern?', chs.map(a => a.target), u => decideWith(chs.find(a => a.target === u)), inst, true)));
   const mv = L.filter(a => a.type === 'move');
   if(mv.length) items.push(btn('📍 Zu Ort bewegen …', () => pickMode('Zu welchem Ort?', mv.map(a => a.loc), u => decideWith(mv.find(a => a.loc === u)), inst)));
-  for(const a of L.filter(a => a.type === 'activate')){ const ab = d.abil[a.idx]; items.push(btn(`⚙ ${ab.name || 'Fähigkeit'}${a.cost ? ' (' + a.cost + ' Tinte)' : ''}${ab.ok ? '' : ' ✋'}`, () => decideWith(a))); }
+  for(const a of L.filter(a => a.type === 'activate')){ const ab = g.abilitiesOf(inst)[a.idx]; items.push(btn(`⚙ ${ab.name || 'Fähigkeit'}${a.cost ? ' (' + a.cost + ' Tinte)' : ''}${ab.ok ? '' : ' ✋'}`, () => decideWith(a))); }
   if(once('boost')) items.push(btn(`▤ Boost (${once('boost').cost} Tinte)`, () => decideWith(once('boost'))));
   if(!items.length) return showDetail(inst);
   openOverlay(`<div class="sheet"><div class="row" style="align-items:flex-start"><div style="--cw:76px;--ch:106px;position:relative;width:76px;height:106px;flex:none">${cardHTML(inst, {play: g.zoneOf(inst) === 'play'})}</div>
@@ -550,7 +730,7 @@ function showLog(){
   const g = UI.game;
   let html = '', t = -1;
   for(const ev of g.log.slice().reverse()){
-    if(['draw'].includes(ev.t) && ev.p === OP) continue;
+    if((['draw'].includes(ev.t) && ev.p === OP) || ev.t === 'groupStart' || ev.t === 'groupEnd') continue;
     if(ev.turn !== t){ t = ev.turn; html += `<div class="t">Zug ${Math.ceil(t / 2) || 0} · ${t % 2 === (g.first === ME ? 1 : 0) ? 'du' : 'Gegner'}</div>`; }
     html += `<div class="e ${ev.p === ME ? 'me' : ev.p === OP ? 'op' : ''}" ${ev.id ? `data-id="${ev.id}"` : ''}><span class="ic">${ICON[ev.t] || '•'}</span><span>${esc(evText(ev))}</span></div>`;
   }
