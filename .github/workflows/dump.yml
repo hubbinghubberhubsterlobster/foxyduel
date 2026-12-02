@@ -1,0 +1,21 @@
+name: Kartentexte für Parser-Entwicklung
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  dump:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '22'
+      - run: node tools/build-data.mjs app/src/main/assets/www site/data
+      - name: Ausgabe (komprimiert)
+        run: |
+          node -e "
+          const c=JSON.parse(require('fs').readFileSync('site/data/cards.json','utf8'));
+          const slim={cards:c.cards.map(k=>({id:k.id,s:k.s,n:k.n,name:k.name,ver:k.ver,nameDe:k.nameDe,verDe:k.verDe,type:k.type,cost:k.cost,ink:k.ink,color:k.color,str:k.str,wp:k.wp,lore:k.lore,move:k.move,sub:k.sub,ab:k.ab,ef:k.ef,kwa:k.kwa,txt:k.txt})),sets:c.sets,date:c.date};
+          require('fs').writeFileSync('slim.json',JSON.stringify(slim));"
+          gzip -9 -c slim.json | base64 -w 0 | fold -w 3000 | sed 's/^/DUMP:/'
