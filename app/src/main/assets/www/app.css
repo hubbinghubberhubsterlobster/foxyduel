@@ -142,3 +142,16 @@ label.f{display:block;font-size:12px;color:var(--tx2);margin:10px 0 4px}
 .tool{position:fixed;right:10px;bottom:calc(150px + var(--safe-b));z-index:30;background:var(--bg2);border:1px solid var(--acc);border-radius:14px;padding:10px;display:flex;flex-direction:column;gap:6px;box-shadow:0 6px 20px #000a}
 /* Breite Bildschirme: Leisten und Texte etwas größer */
 @media (min-width:1000px){ #toasts{left:auto;right:16px;top:auto;bottom:110px;align-items:flex-end;width:360px} .ptop,.pbot{font-size:15px;padding:9px 18px} .lore{font-size:20px} .lorebar{max-width:320px} .mid .tick{font-size:14px} .actions{justify-content:center} .actions .btn{flex:0 1 420px;padding:14px} #spot .cap{font-size:24px;max-width:800px} #spot .det{font-size:16px;max-width:760px} }
+
+/* Gegnerische Tintenkarte (bis Zugende offen) */
+.inkshow{display:flex;align-items:center;gap:6px;padding:3px 8px 3px 6px;border:1px dashed #4aa3ff;border-radius:10px;background:#0f2340;margin-right:6px}
+.inkshow>span{font-size:11px;color:#9fd0ff;writing-mode:vertical-rl;transform:rotate(180deg)}
+.card.inked{box-shadow:0 0 0 2px #4aa3ff,0 0 14px #4aa3ff88}
+/* Hover-Vorschau */
+#hover{position:fixed;top:50%;transform:translateY(-50%);z-index:70;display:none;flex-direction:column;gap:8px;pointer-events:none;width:min(360px,30vw)}
+#hover.right{right:18px}
+#hover.left{left:18px}
+#hover .hv-card{--cw:min(360px,30vw,56vh);--ch:calc(var(--cw)*1.4);position:relative;width:var(--cw);height:var(--ch)}
+#hover .hv-card img{width:100%;height:100%;object-fit:cover;border-radius:16px;box-shadow:0 10px 40px #000c}
+#hover .hv-card .card{position:relative;width:100%;height:100%}
+#hover .hv-txt{background:#0b0e1df2;border:1px solid var(--line);border-radius:12px;padding:10px 12px;font-size:13.5px;max-height:30vh;overflow:auto}

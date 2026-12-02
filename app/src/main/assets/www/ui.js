@@ -220,7 +220,7 @@ function evText(ev){
     case 'turnEnd': return ev.p === ME ? 'Du beendest deinen Zug.' : 'Gegner beendet seinen Zug.';
     case 'draw': return ev.p === ME ? 'Du ziehst ' + n(ev.id) + '.' : 'Gegner zieht eine Karte.';
     case 'drawFail': return who + ' kann nicht ziehen – Deck leer.';
-    case 'ink': return ev.p === ME ? 'Du legst ' + n(ev.id) + ' ins Tintenfass.' : 'Gegner legt eine Karte ins Tintenfass.';
+    case 'ink': return (ev.p === ME ? 'Du legst ' : 'Gegner legt ') + n(ev.id) + ' ins Tintenfass.';
     case 'inkEffect': return n(ev.id) + ' wandert ins Tintenfass.';
     case 'play': return who + (ev.p === ME ? ' spielst ' : ' spielt ') + n(ev.id) + (ev.sung ? ' (gesungen von ' + ev.sung.map(u => n(g.find(u).inst.id)).join(', ') + ')' : ' für ' + D(ev.id).cost + ' Tinte') + '.';
     case 'shift': return who + (ev.p === ME ? ' spielst ' : ' spielt ') + n(ev.id) + ' per Gestaltwandel auf ' + n(ev.ontoId) + '.';
@@ -292,7 +292,7 @@ function spotContent(ev){
     case 'shift': cards = bigCard(ev.ontoId) + '<div class="vs">➜</div>' + bigCard(ev.id); break;
     case 'trigger': case 'activate': cards = bigCard(ev.id); det = abilityText(d, ev.name) || ev.text; break;
     case 'manual': if(ev.id) cards = bigCard(ev.id); det = 'Dieser Effekt ist noch nicht automatisiert. Der Bot überspringt ihn.\n' + (ev.full || ev.text); break;
-    case 'ink': cards = ev.p === ME ? bigCard(ev.id) : '<div class="big"><div class="card back"></div></div>'; break;
+    case 'ink': cards = bigCard(ev.id, '<div class="num ok" style="font-size:40px;top:auto;left:auto;bottom:-12px;right:-16px;transform:none">💧</div>'); break;
     case 'play': cards = bigCard(ev.id); if(d && d.type === 'Action') det = txtOf(d); break;
     default: if(ev.id) cards = bigCard(ev.id);
   }
@@ -372,7 +372,7 @@ function renderGame(){
   $('#app').innerHTML = `<div class="game">
     <div class="ptop"><span class="who">🤖 Bot</span><span class="lore">${op.lore}◊</span>${loreBar(op)}<span class="pill">✋${op.hand.length}</span><span class="pill">${inkTxt(op)}</span><span class="pill">🂠${op.deck.length}</span><span class="pill" onclick="showPile(${OP})">🗑${op.discard.length}</span></div>
     <div class="field">
-      <div class="zone small">${zone(op, notChar)}</div>
+      <div class="zone small">${opInk()}${zone(op, notChar)}</div>
       <div class="zone">${zone(op, isChar)}</div>
       <div class="mid">
         <span class="turn ${g.active === ME ? 'me' : 'op'}">${g.over ? 'Ende' : g.active === ME ? 'Dein Zug' : 'Gegner'} · ${Math.ceil(g.turn / 2) || 1}</span>
@@ -394,6 +394,15 @@ function renderGame(){
   </div>
   ${UI.tool ? toolHTML() : ''}`;
   for(const el of document.querySelectorAll('#app .card[data-uid]')) el.onclick = () => onCardClick(+el.dataset.uid);
+  if(hoverKey && !document.querySelector('.card:hover')) hoverHide();
+}
+// Gegnerische Tintenkarte dieses Zuges: offen bis zum Ende seines Zuges, danach verdeckt
+function opInk(){
+  const g = UI.game, op = g.players[OP];
+  if(g.active !== OP) return '';
+  const fresh = op.inkwell.filter(c => c.inkedTurn === g.turn);
+  if(!fresh.length) return '';
+  return `<div class="inkshow"><span>💧 neu im Tintenfass</span>${fresh.map(c => slotHTML(c, {cls: 'inked'})).join('')}</div>`;
 }
 function toolHTML(){
   return `<div class="tool"><b style="font-size:12px">🔧 Werkzeug</b>
@@ -587,6 +596,36 @@ Human.choose = function(req, g){
   }
   return _humanChoose.call(this, req, g);
 };
+
+/* ---------- Hover-Vorschau (Maus) ---------- */
+let hoverEl = null, hoverKey = null;
+function hoverShow(cardEl, x){
+  const id = cardEl.dataset.id; if(!id) return;
+  const uid = +cardEl.dataset.uid || 0;
+  const key = id + ':' + uid;
+  const g = UI.game;
+  let inst = {uid: 0, id: +id || id, under: []}, play = false;
+  if(uid && g){ const f = g.find(uid); if(f){ inst = f.inst; play = f.zone === 'play'; } }
+  const d = D(inst); if(!d) return;
+  if(!hoverEl){ hoverEl = document.createElement('div'); hoverEl.id = 'hover'; document.body.appendChild(hoverEl); }
+  if(hoverKey !== key){
+    hoverKey = key;
+    const big = imgOf(d, true);
+    let extra = '';
+    if(play && d.type === 'Character') extra = `<div class="kwl"><span class="pill">⚔ ${g.str(inst)}</span><span class="pill">🛡 ${g.wp(inst)}</span><span class="pill">◊ ${g.loreOf(inst)}</span>${inst.damage ? `<span class="pill" style="background:var(--bad)">Schaden ${inst.damage}</span>` : ''}</div>`;
+    hoverEl.innerHTML = `<div class="hv-card">${big ? `<img src="${esc(big)}" onerror="this.replaceWith(document.createRange().createContextualFragment(this.dataset.fb))" data-fb="${esc(cardHTML(inst, {play}))}">` : cardHTML(inst, {play})}</div>
+      <div class="hv-txt"><b>${esc(nm(inst))}</b>${extra}${big ? '' : `<div style="white-space:pre-wrap">${esc(txtOf(d))}</div>`}${d.auto ? '' : '<div class="sub">✋ teilweise von Hand</div>'}</div>`;
+  }
+  // auf die Seite gegenüber dem Cursor
+  hoverEl.classList.toggle('left', x > window.innerWidth / 2);
+  hoverEl.classList.toggle('right', x <= window.innerWidth / 2);
+  hoverEl.style.display = 'flex';
+}
+function hoverHide(){ if(hoverEl){ hoverEl.style.display = 'none'; } hoverKey = null; }
+// nur echte Maus (nicht Touch): pointerType === 'mouse'
+document.addEventListener('pointerover', e => { if(e.pointerType !== 'mouse') return; const c = e.target.closest && e.target.closest('.card[data-id]'); if(c && !c.closest('#hover') && !c.closest('#spot .big')) hoverShow(c, e.clientX); });
+document.addEventListener('pointerout', e => { if(e.pointerType !== 'mouse') return; const c = e.target.closest && e.target.closest('.card[data-id]'); if(c && !(e.relatedTarget && c.contains(e.relatedTarget))) hoverHide(); });
+document.addEventListener('pointerdown', hoverHide);
 
 /* ---------- Overlay ---------- */
 function openOverlay(html, center){

@@ -373,7 +373,7 @@ class Game {
       case 'ink': {
         P.hand.splice(P.hand.indexOf(inst), 1);
         inst.exerted = false;
-        P.inkwell.push(inst); P.inked = true;
+        P.inkwell.push(inst); P.inked = true; inst.inkedTurn = this.turn;
         await this.emit({t: 'ink', p, uid: inst.uid, id: inst.id});
         await this.fire('ownInk', {p});
         break;
