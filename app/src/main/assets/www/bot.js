@@ -197,7 +197,8 @@ class Bot {
         return items.slice(0, req.intent === 'discard' ? Math.max(req.min, 1) : Math.max(req.min, Math.min(req.max || 1, items.length))).map(x => x.u);
       }
       case 'manual': return true;
-      case 'option': { const sc = req.steps.map(st => evalSteps(g, st, this.ownerOf(g, req), null)); return sc.indexOf(Math.max(...sc)); }
+      case 'option': { if(req.intent === 'nameCard'){ const P = g.players[req.p]; const cnt = {}; for(const c of P.deck) { const n = g.def(c).full; cnt[n] = (cnt[n] || 0) + 1; } let best = 0; req.options.forEach((n, i) => { if((cnt[n] || 0) > (cnt[req.options[best]] || 0)) best = i; }); return best; }
+        const sc = req.steps.map(st => evalSteps(g, st, this.ownerOf(g, req), null)); return sc.indexOf(Math.max(...sc)); }
     }
     return null;
   }

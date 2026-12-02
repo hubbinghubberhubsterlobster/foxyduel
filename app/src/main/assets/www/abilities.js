@@ -475,6 +475,20 @@ function parseEffect(text){
     const c = parseCond(pm[1]), a = parseEffect(pm[2]), b = parseEffect(pm[3].replace(/^(?:he|she|they|it) (gets?|gains?|deals?|loses?)\b/, 'this character $1'));
     if(c && a.ok && b.ok) return {steps: [{op: 'ifElse', cond: c, then: a.steps, else: b.steps}], ok: true};
   }
+  if((pm = t.match(/^(.+?)\. (?:they|he|she) may move to a location for free$/))){ const a = parseEffect(pm[1]); if(a.ok) return {steps: a.steps.concat([{op: 'freeMove', ref: true, may: true}]), ok: true}; }
+  if(/^this character may move there for free$/.test(t)) return {steps: [{op: 'freeMove', self: true, locRef: true, may: true}], ok: true};
+  if((pm = t.match(/^move up to (\w+) characters of yours to the same location for free$/))) return {steps: [{op: 'freeMove', n: num(pm[1]), may: true}], ok: true};
+  if((pm = t.match(/^(.+?)\. gain lore equal to that location's \{l\}$/))){ const a = parseEffect(pm[1]); if(a.ok) return {steps: a.steps.concat([{op: 'gainLoreLoc', of: 'ref'}]), ok: true}; }
+  if(/^gain lore equal to that location's \{l\}$/.test(t)) return {steps: [{op: 'gainLoreLoc', of: 'other'}], ok: true};
+  if(/^banish one of your characters with reckless to banish chosen character with less \{s\} than that character$/.test(t)) return {steps: [{op: 'divebomb'}], ok: true};
+  if((pm = t.match(/^your characters get \+(\d+) \{s\} while challenging a location this turn$/))) return {steps: [{op: 'grant', sel: {mode: 'all', side: 'own', types: ['character']}, kw: 'strVsLoc', v: +pm[1], dur: 'turn'}], ok: true};
+  if(/^exert chosen opposing character and all other opposing characters with the same name$/.test(t)) return {steps: [{op: 'exertSameName'}], ok: true};
+  if(/^return chosen item with cost equal to or less than this character's \{s\} to its player's hand$/.test(t)) return {steps: [{op: 'bounceItemStr'}], ok: true};
+  if(/^for each character you have here, you may draw a card$/.test(t)) return {steps: [{op: 'drawPerHere', may: true}], ok: true};
+  if((pm = t.match(/^reveal the top (\w+) cards of your deck\. you may put each character card with cost (\d+) or less into your hand\. put the rest on the bottom of your deck in any order$/))) return {steps: [{op: 'revealMulti', n: num(pm[1]), type: 'character', maxCost: +pm[2]}], ok: true};
+  if(/^name a card, then reveal the top card of your deck\. if it's the named card, put that card into your hand\. otherwise, put it on the top of your deck$/.test(t)) return {steps: [{op: 'nameReveal'}], ok: true};
+  if(/^you may play that song again from your discard for free\. if you do, put that card on the bottom of your deck instead of into your discard$/.test(t)) return {steps: [{op: 'replaySong'}], ok: true};
+  if((pm = t.match(/^this character gets \+(\d+) \{l\} and loses (reckless|evasive|ward|bodyguard|rush) this turn$/))) return {steps: [{op: 'mod', sel: {mode: 'self'}, stat: 'l', n: +pm[1], dur: 'turn'}, {op: 'grant', sel: {mode: 'self'}, kw: pm[2], v: false, dur: 'turn'}], ok: true};
   if((pm = t.match(/^each player reveals the top card of their deck\. if it's an? (character|action|item|location|song) card, they may put it into their hand\. otherwise, put it on the (top|bottom) of their deck(.*)$/))){
     const rest = pm[3] ? parseEffect(pm[3].replace(/^\.\s*/, '')) : {steps: [], ok: true};
     return {steps: [{op: 'revealTop', type: pm[1], other: pm[2], who: 'each'}].concat(rest.steps), ok: rest.ok};
@@ -504,7 +518,7 @@ function parseEffect(text){
     return {steps: [{op: 'unlessBottom', n: num(pm[1]), may: /^you may/.test(t)}].concat(rest.steps), ok: rest.ok};
   }
   // "choose one: • A • B"
-  const co = t.match(/^(?:(.*?)\.?\s*)?choose one:?\s*•\s*(.+)$/);
+  const co = t.replace(/^you may choose one/, 'choose one').match(/^(?:(.*?)\.?\s*)?choose one:?\s*•\s*(.+)$/);
   if(co){
     const pre = co[1] ? parseEffect(co[1]) : {steps: [], ok: true};
     const opts = co[2].split(/\s*•\s*/).map(o => Object.assign({label: o.replace(/\.$/, '')}, parseEffect(o)));
@@ -726,11 +740,13 @@ function parseTrigger(ce){
     const head = headP.replace(/§/g, ','), body = bodyP.replace(/§/g, ',');
     const specs = [];
     for(let part of head.split(/ and (?=when|whenever|at the)/)){
-      let alsoQuest = false;
+      let alsoQuest = false, onlyYour = false;
+      part = part.replace(/^(when|whenever) (?:he|she|it) (?=banishes|quests|challenges|is )/, '$1 this character ');
+      if(/ during your turn$/.test(part)){ onlyYour = true; part = part.replace(/ during your turn$/, ''); }
       if(/ and whenever (?:he|she|it|they) quests?$/.test(part)){ alsoQuest = true; part = part.replace(/ and whenever (?:he|she|it|they) quests?$/, ''); }
       const sp = parseTriggerClause(part);
       if(!sp) return null;
-      specs.push(...sp);
+      specs.push(...(onlyYour ? sp.map(x => Object.assign({}, x, {onlyYour: true})) : sp));
       if(alsoQuest) specs.push({ev: 'quest', who: 'self'});
     }
     return {specs, body: body.trim()};
@@ -761,6 +777,13 @@ function parseStatic(text){
   if(/^a character with cost \d+ or more can \{e\} to sing this song for free/.test(t)) return {cond: null, noop: true};
   if(/^(?:this song|this action) can be sung by/.test(t)) return {cond: null, noop: true};
   if(/^during each opponent's turn, the first time this character would/.test(t)) return {cond: null, flag: 'shieldOppTurn'};
+  if((m = t.match(/^your characters named ([a-z0-9'.\- ]+?) may move here for free$/))) return {cond: null, moveFreeName: m[1]};
+  if(/^your locations and characters at locations gain resist \+1$/.test(t)) return {cond: null, aura: {sel: {mode: 'all', side: 'own', types: ['location', 'character'], locOrAtLoc: true}, kw: {k: 'resist', v: 1}}};
+  if((m = t.match(/^characters named ([a-z0-9'.\- ]+?) lose (evasive|ward|rush|bodyguard) and can't gain \2$/))) return {cond: null, aura: {sel: {mode: 'all', side: 'any', types: ['character'], name: m[1]}, noKw: m[2]}};
+  if(/^whenever a character is challenged and banished while here, banish the challenging character$/.test(t)) return {cond: null, flag: 'banishChallengerHere'};
+  if((m = t.match(/^for each location you have in play, this character gains resist \+(\d+) and gets \+(\d+) \{l\}$/))) return {cond: null, aura: {sel: {mode: 'self'}, kw: {k: 'resist', v: +m[1], per: {k: 'count', sel: {mode: 'all', side: 'own', types: ['location']}}}, mods: [{stat: 'l', n: +m[2], per: {k: 'count', sel: {mode: 'all', side: 'own', types: ['location']}}}]}};
+  if(/^you may play any character with shift on this character as if this character had any name$/.test(t)) return {cond: null, flag: 'morph'};
+  if((m = t.match(/^if you have a character named ([a-z0-9'.\- ]+?) in play, you may use this item's [a-z' ]+ ability for free$/))) return {cond: {haveNamed: m[1]}, flag: 'freeActivate'};
   if(/^whenever one of your other characters would be dealt damage, put that many damage counters on this character instead$/.test(t)) return {cond: null, flag: 'shieldAnother'};
   if(/^while this character is exerted and you have no cards in your hand, opponents can't play actions$/.test(t)) return {cond: {selfExerted: true, maxHand: 0}, oppFlag: 'cantPlay_action'};
   if(/^during challenges, your characters deal damage with their/.test(t) && /\{w\} instead of their \{s\}$/.test(t)) return {cond: null, wpDamage: 'own'};
@@ -966,5 +989,5 @@ function stripName(full, name){
   return t.trim();
 }
 
-G.ABIL = {parseCount, compileAbilities, parseTrigger, parseSubject, parseEffect, parseStatic, parseKeyword, parseSel, parseCosts, parseCond, clean, sym};
+G.ABIL = {parseTriggerClause, parseCount, compileAbilities, parseTrigger, parseSubject, parseEffect, parseStatic, parseKeyword, parseSel, parseCosts, parseCond, clean, sym};
 })(typeof window !== 'undefined' ? window : globalThis);
