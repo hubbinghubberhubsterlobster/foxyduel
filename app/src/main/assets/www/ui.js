@@ -65,7 +65,7 @@ function slotHTML(inst, opt = {}){
 function toast(t, ms = 2200){
   const el = document.createElement('div'); el.className = 'toast'; el.textContent = t;
   $('#toasts').appendChild(el); setTimeout(() => el.remove(), ms);
-  while($('#toasts').children.length > 3) $('#toasts').firstChild.remove();
+  while($('#toasts').children.length > 2) $('#toasts').firstChild.remove();
 }
 async function banner(t, ms = 900){
   const el = document.createElement('div'); el.className = 'banner'; el.textContent = t; document.body.appendChild(el);
