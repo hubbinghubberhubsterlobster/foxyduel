@@ -11,6 +11,7 @@ const SPEEDS = {langsam: 2800, normal: 1700, schnell: 850, sofort: 0};
 const SET = Object.assign({speed: 'normal', step: false, lang: 'de', images: true, myTurnFx: true, deckMe: 'auto', deckBot: 'auto'}, (() => { try { return JSON.parse(localStorage.getItem('fd_settings') || '{}'); } catch(e){ return {}; } })());
 function saveSet(){ localStorage.setItem('fd_settings', JSON.stringify(SET)); }
 
+const APP_VERSION = '__VERSION__';
 const ME = 0, OP = 1;
 const UI = {screen: 'home', game: null, decide: null, choice: null, sel: [], mode: null, tool: false, paused: false, skipTurn: false, lastOpp: [], curOpp: [], hot: null, loadMsg: '', loaded: false, error: ''};
 
@@ -118,7 +119,7 @@ function homeHTML(){
       <div class="bar" style="margin-top:8px"><i style="width:${tot ? auto / tot * 100 : 0}%"></i></div>
     </div>
     <div class="sub" style="margin-top:14px">Kartendaten: LorcanaJSON · Stand ${esc((CARDS.date || '').slice(0, 10))} · <a href="#" style="color:var(--tx2)" onclick="boot(true);return false">aktualisieren</a></div>
-    <div class="sub" style="margin-top:6px">Online-Modus gegeneinander folgt.</div>` : ''}
+    <div class="sub" style="margin-top:6px">Version ${/^__/.test(APP_VERSION) ? 'App' : esc(APP_VERSION)} · Online-Modus gegeneinander folgt.</div>` : ''}
   </div>`;
 }
 function decksHTML(){

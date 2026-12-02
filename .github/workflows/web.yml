@@ -31,6 +31,10 @@ jobs:
         run: |
           mkdir -p site
           cp -r app/src/main/assets/www/* site/
+          # Cache umgehen: jede Version lädt garantiert die neuen Dateien
+          V="$(date -u +%Y-%m-%d) · ${GITHUB_SHA::7}"
+          sed -i -E "s/(src|href)=\"([a-z]+\.(js|css))\"/\1=\"\2?v=${GITHUB_SHA::7}\"/g" site/index.html
+          sed -i "s/__VERSION__/$V/" site/ui.js
       - name: Kartendaten laden
         run: node tools/build-data.mjs app/src/main/assets/www site/data
       - name: Diagnose mit echten Karten
