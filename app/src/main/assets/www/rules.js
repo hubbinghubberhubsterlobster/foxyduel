@@ -175,6 +175,7 @@ class Game {
     if(cond.oppHasExerted && !this.players[this.opp(p)].play.some(c => c.exerted && this.isType(c, 'character'))) return false;
     if(cond.oppHasDamaged && !this.players[this.opp(p)].play.some(c => c.damage > 0 && this.isType(c, 'character'))) return false;
     if(cond.hasDrop && !(P.drops > 0)) return false;
+    if(cond.lackSub && P.play.some(c => this.isType(c, 'character') && this.hasSub(this.def(c), cond.lackSub))) return false;
     if(cond.selfMinDamage != null && !(inst && inst.damage >= cond.selfMinDamage)) return false;
     if(cond.removedDrop && !(inst && inst.dropsUsed > 0)) return false;
     if(cond.playedSub && !this.log.some(e => e.t === 'play' && e.turn === this.turn && e.p === p && this.def(e.id).type === 'Character' && this.hasSub(this.def(e.id), cond.playedSub))) return false;
@@ -920,6 +921,18 @@ class Game {
         return true;
       }
       case 'noop': return true;
+      case 'shuffleOppDiscard': {
+        const Q = this.players[o]; if(!Q.discard.length) return false;
+        const pick = await this.ask(p, {kind: 'cards', prompt: 'Bis zu ' + st.n + ' Karten aus der gegnerischen Ablage ins Deck mischen', cards: Q.discard.map(c => c.uid), ids: Q.discard.map(c => c.id), min: 0, max: st.n, intent: 'oppDiscard'});
+        const cs = Q.discard.filter(c => (pick || []).includes(c.uid));
+        for(const c of cs){ Q.discard.splice(Q.discard.indexOf(c), 1); Q.deck.push(c); await this.emit({t: 'note', p, text: this.def(c).full + ' wird ins gegnerische Deck gemischt.'}); }
+        this.shuffle(Q.deck); return cs.length > 0;
+      }
+      case 'mostHandDiscard': {
+        const mx = Math.max(this.players[p].hand.length, this.players[o].hand.length); if(!mx) return false;
+        for(const q of [p, o]) if(this.players[q].hand.length === mx) await this.discardChoose(q, 1, ctx.src);
+        return true;
+      }
       case 'ifElse': return this.resolve(this.condOk(st.cond, ctx.src, p) ? st.then : st.else, ctx).then(() => true);
       case 'bounceToPlay': {
         const own = P.play.filter(c => this.isType(c, 'character'));

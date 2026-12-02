@@ -169,6 +169,8 @@ function parseDur(s){
 function parseCond(c){
   let m;
   c = c.trim();
+  if((m = c.match(/^you don't have an? ([a-z]+) character in play$/))) return {lackSub: m[1]};
+  if((m = c.match(/^(.+?) and (you .+|this character .+)$/)) && !/\band\b/.test(m[2])){ const a = parseCond(m[1]), b = parseCond(m[2].replace(/^this character/, 'this character')); if(a && b) return Object.assign({}, a, b); }
   if(c === 'during your turn') return {yourTurn: true};
   if(c === "during an opponent's turn" || c === "during opponents' turns") return {yourTurn: false};
   if(/^while this character has no damage/.test(c)) return {selfDamaged: false};
@@ -463,6 +465,10 @@ function parseEffect(text){
   if(/^each player chooses one of their characters and puts them into their inkwell facedown and exerted$/.test(t)) return {steps: [{op: 'eachCharToInk'}], ok: true};
   if((pm = t.match(/^each opponent chooses and discards either (\w+) cards or (\w+) (action|character|item) card$/))) return {steps: [{op: 'discardEither', n: num(pm[1]), m: num(pm[2]), type: pm[3]}], ok: true};
   if(/^banish her or return another 2 chosen characters of yours to your hand$/.test(t)) return {steps: [{op: 'mimChoice', n: 2}], ok: true};
+  if(/^ready all your characters and deal 1 damage to each of them\. they can't quest for the rest of this turn$/.test(t)){ const own = {mode: 'all', side: 'own', types: ['character']}; return {steps: [{op: 'ready', sel: own}, {op: 'damage', n: 1, sel: own}, {op: 'restrict', sel: own, what: ['quest'], dur: 'turn'}], ok: true}; }
+  if((pm = t.match(/^look at the top (\w+) cards of your deck\. put any number of them on the top or the bottom of your deck in any order(.*)$/))){ const rest = pm[2] ? parseEffect(pm[2].replace(/^\.\s*/, '')) : {steps: [], ok: true}; return {steps: [{op: 'scry', n: num(pm[1])}].concat(rest.steps), ok: rest.ok}; }
+  if((pm = t.match(/^(.+?)\. then, choose up to (\w+) cards from chosen opponent's discard and shuffle them into their deck$/))){ const a = parseEffect(pm[1]); if(a.ok) return {steps: a.steps.concat([{op: 'shuffleOppDiscard', n: num(pm[2])}]), ok: true}; }
+  if(/^the player or players with the most cards in their hand chooses and discards a card$/.test(t)) return {steps: [{op: 'mostHandDiscard'}], ok: true};
   if(/^gain lore equal to the discarded character's \{l\}$/.test(t)) return {steps: [{op: 'gainLoreDiscarded'}], ok: true};
   if((pm = t.match(/^your characters gain challenger \+(\d+) and "when this character is banished in a challenge, return this card to your hand" this turn$/))) return {steps: [{op: 'grant', sel: {mode: 'all', side: 'own', types: ['character']}, kw: 'challenger', v: +pm[1], dur: 'turn'}, {op: 'grant', sel: {mode: 'all', side: 'own', types: ['character']}, kw: 'retOnChallengeBanish', v: true, dur: 'turn'}], ok: true};
   if((pm = t.match(/^if (.+?), (.+?)\. otherwise, (.+)$/))){
@@ -743,6 +749,13 @@ function parseTrigger(ce){
 /* ---------------- Statische Fähigkeiten ---------------- */
 function parseStatic(text){
   let t = clean(text).replace(/\.$/, ''), m, cond = null;
+  let cm;
+  if((cm = t.match(/^(.+?) (gains?|gets?) ((?:resist|challenger) \+\d+|evasive|ward|rush|bodyguard|support|[+-]\d+ \{[slw]\}) and (gains?|gets?) (.+)$/))){
+    const a = parseStatic(cm[1] + ' ' + cm[2] + ' ' + cm[3]), b = parseStatic(cm[1] + ' ' + cm[4] + ' ' + cm[5]);
+    if(a && b && a.aura && b.aura && JSON.stringify(a.aura.sel) === JSON.stringify(b.aura.sel) && JSON.stringify(a.cond) === JSON.stringify(b.cond) && !(a.aura.kw && b.aura.kw)){
+      return Object.assign({}, a, {aura: Object.assign({}, a.aura, b.aura, {mods: (a.aura.mods || []).concat(b.aura.mods || [])})});
+    }
+  }
   // Bedingung vorne oder hinten
   if(/^you may have up to \d+ copies|^you may have any number of cards named/.test(t)) return {cond: null, noop: true};
   if(/^a character with cost \d+ or more can \{e\} to sing this song for free/.test(t)) return {cond: null, noop: true};
@@ -836,7 +849,7 @@ function parseStatic(text){
 
 /* ---------------- Aktivierte Fähigkeiten ---------------- */
 function parseCosts(c){
-  const t = clean(Array.isArray(c) ? c.join(', ') : c).replace(/choose and discard/g, 'discard');
+  const t = clean(Array.isArray(c) ? c.join(', ') : c).replace(/choose and discard/g, 'discard').replace(/^pay /, '');
   const out = {exert: false, ink: 0, banishSelf: false, discard: 0, exertOther: null, banishOther: null, ok: true};
   for(const part of t.split(/,\s*|\s+and\s+/)){
     const p = part.trim(); let m;
