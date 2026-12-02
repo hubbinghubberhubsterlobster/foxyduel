@@ -219,17 +219,24 @@ class Game {
 
   /* ---------- Werte inkl. statischer Effekte ---------- */
   auras(){
-    const out = [];
-    for(const src of this.all()){
-      const d = this.def(src);
-      for(const a of d.abil){
-        if(a.kind !== 'static' || !a.ok) continue;
-        if(!this.condOk(a.cond, src, src.owner)) continue;
-        if(a.unless && this.condOk(a.unless, src, src.owner)) continue;
-        out.push({src, a});
+    // Rekursionsschutz: Während Bedingungen ausgewertet werden (die selbst Werte wie Stärke brauchen),
+    // gelten nur die bedingungslosen Effekte.
+    const nested = this._auraDepth > 0;
+    this._auraDepth = (this._auraDepth || 0) + 1;
+    try {
+      const out = [];
+      for(const src of this.all()){
+        const d = this.def(src);
+        for(const a of d.abil){
+          if(a.kind !== 'static' || !a.ok) continue;
+          if(nested && (a.cond || a.unless)) continue;
+          if(!this.condOk(a.cond, src, src.owner)) continue;
+          if(a.unless && this.condOk(a.unless, src, src.owner)) continue;
+          out.push({src, a});
+        }
       }
-    }
-    return out;
+      return out;
+    } finally { this._auraDepth--; }
   }
   auraHits(src, a, inst){
     if(a.aura){
