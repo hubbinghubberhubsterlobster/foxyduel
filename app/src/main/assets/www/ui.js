@@ -220,7 +220,13 @@ function buildDeck(sel){
 }
 const Human = {
   isBot: false,
-  decide(g, p){ return new Promise(res => { UI.decide = res; UI.mode = null; UI.sel = []; renderGame(); }); },
+  decide(g, p){
+    // Rückgängig-Stapel: neue verdeckte Informationen (Ziehen, Aufdecken …) machen frühere Stände ungültig
+    if(g.noUndo){ UI.undo = []; g.noUndo = false; }
+    UI.undo = UI.undo || [];
+    UI.undo.push(g.snapshot());
+    return new Promise(res => { UI.decide = res; UI.mode = null; UI.sel = []; renderGame(); });
+  },
   choose(req, g){
     return new Promise(res => {
       UI.choice = {req, res}; UI.sel = [];
@@ -231,7 +237,7 @@ const Human = {
 };
 async function startGame(){
   const bot = new BOT.Bot();
-  UI.lastOpp = []; UI.curOpp = []; UI.tool = false; UI.mode = null; UI.decide = null; UI.choice = null; UI.skipTurn = false;
+  UI.undo = []; UI.lastOpp = []; UI.curOpp = []; UI.tool = false; UI.mode = null; UI.decide = null; UI.choice = null; UI.skipTurn = false;
   const g = new RULES.Game({defs: CARDS.defs, decks: [buildDeck(SET.deckMe), buildDeck(SET.deckBot)], names: ['Du', 'Bot'], seed: Date.now() & 0xffffffff, ctrl: [Human, bot], hooks: {onEvent}});
   UI.game = g; UI.screen = 'game';
   renderGame();
@@ -434,7 +440,7 @@ async function showGroup(gr, g){
   const grid = others.length ? `<div class="gsec">Auswirkungen</div><div class="ggrid">${others.map(([k, x]) => `<div class="gitem"><div class="mini">${cardHTML({uid: 0, id: x.id, under: []})}</div>${labHTML(k)}</div>`).join('')}</div>` : '';
   const chips = fx.chips.length ? `<div class="gchips">${fx.chips.map(c => `<span>${esc(c)}</span>`).join('')}</div>` : '';
   const html = `<div class="who ${st.p === ME ? 'me' : ''}">${st.p === ME ? 'Du' : 'Gegner'}</div>
-    <div class="cards ${others.length > 2 ? 'small' : ''}">${head}</div><div class="cap">${esc(title)}</div>${det ? `<div class="det">${esc(det)}</div>` : ''}${grid}${chips}`;
+    <div class="cards ${others.length || fx.chips.length ? 'small' : ''}">${head}</div><div class="cap">${esc(title)}</div>${det ? `<div class="det">${esc(det)}</div>` : ''}${grid}${chips}`;
   const base = SPEEDS[SET.speed] || 1200;
   const ms = Math.min(9000, base * (1.2 + 0.35 * others.length + 0.2 * fx.chips.length + (det ? 0.6 : 0))) * (opp ? 1 : 0.7);
   await showSpot(html, ms, {own: !opp});
@@ -616,7 +622,7 @@ function renderGame(){
       <div class="mid">
         <span class="turn ${g.active === ME ? 'me' : 'op'}">${g.over ? 'Ende' : g.active === ME ? 'Dein Zug' : 'Gegner'} · ${Math.ceil(g.turn / 2) || 1}</span>
         <span class="tick" onclick="showLog()">${last ? (ICON[last.t] || '•') + ' ' + esc(evText(last)) : ''}</span>
-        <button class="iconbtn" onclick="replayLast()" title="Letzten Gegnerzug wiederholen">↺</button>
+        <button class="iconbtn" onclick="replayLast()" title="Letzten Gegnerzug noch einmal anzeigen">▶ Gegnerzug</button>
         <button class="iconbtn" onclick="showLog()" title="Protokoll">📜</button>
         <button class="iconbtn ${UI.tool ? 'on' : ''}" onclick="UI.tool=!UI.tool;renderGame()" title="Werkzeugkasten">🔧</button>
         <button class="iconbtn" onclick="gameMenu()">☰</button>
@@ -629,6 +635,7 @@ function renderGame(){
     <div class="pbot"><span class="who">🦊 Du</span><span class="lore" data-z="me-lore">${me.lore}◊</span>${loreBar(me)}<span class="pill">${inkTxt(me)}</span><span class="pill" data-z="me-deck">🂠${me.deck.length}</span><span class="pill" onclick="showPile(${ME})">🗑${me.discard.length}</span></div>
     <div class="hand">${me.hand.map(c => slotHTML(c, {cls: deco(c, 'hand')})).join('') || '<span class="empty sub">Keine Handkarten</span>'}</div>
     <div class="actions">
+      <button class="btn undo" ${canUndo() ? '' : 'disabled'} onclick="undo()" title="Letzte eigene Aktion zurücknehmen (Strg+Z)">↶ Rückgängig</button>
       <button class="btn pri" ${myTurn && !UI.mode ? '' : 'disabled'} onclick="endTurn()">Zug beenden</button>
     </div>
   </div>
@@ -686,6 +693,16 @@ function confirmTargets(){
 }
 function manualDone(){ const ch = UI.choice; if(!ch) return; UI.choice = null; UI.tool = false; ch.res(true); renderGame(); }
 function decideWith(a){ const r = UI.decide; if(!r) return; UI.decide = null; UI.mode = null; closeOverlay(); r(a); }
+function canUndo(){ const g = UI.game; return !!(g && UI.decide && g.active === ME && !g.noUndo && UI.undo && UI.undo.length >= 2 && !UI.choice); }
+function undo(){
+  if(!canUndo()){ toast(UI.undo && UI.undo.length >= 2 ? 'Nicht möglich: Es wurden neue Karten gezogen oder aufgedeckt.' : 'Nichts zum Rückgängigmachen.'); return; }
+  const g = UI.game;
+  UI.undo.pop();
+  g.restore(UI.undo[UI.undo.length - 1]);
+  UI.mode = null; UI.sel = []; closeOverlay();
+  renderGame();
+  toast('↶ Rückgängig gemacht', 1200);
+}
 function endTurn(){
   const g = UI.game;
   const left = g.legal(ME).filter(a => a.type === 'quest');
@@ -772,7 +789,7 @@ function showLog(){
     if(ev.turn !== t){ t = ev.turn; html += `<div class="t">Zug ${Math.ceil(t / 2) || 0} · ${t % 2 === (g.first === ME ? 1 : 0) ? 'du' : 'Gegner'}</div>`; }
     html += `<div class="e ${ev.p === ME ? 'me' : ev.p === OP ? 'op' : ''}" ${ev.id ? `data-id="${ev.id}"` : ''}><span class="ic">${ICON[ev.t] || '•'}</span><span>${esc(evText(ev))}</span></div>`;
   }
-  openOverlay(`<div class="sheet"><div class="row"><h3 class="grow">📜 Spielprotokoll</h3><button class="btn sm" onclick="closeOverlay();replayLast()">↺ Letzten Gegnerzug zeigen</button></div><div class="log">${html}</div>
+  openOverlay(`<div class="sheet"><div class="row"><h3 class="grow">📜 Spielprotokoll</h3><button class="btn sm" onclick="closeOverlay();replayLast()">▶ Letzten Gegnerzug zeigen</button></div><div class="log">${html}</div>
     <div class="acts"><button class="btn" onclick="closeOverlay()">Schließen</button></div></div>`);
   for(const e of document.querySelectorAll('#overlay .e[data-id]')) e.onclick = () => showDetail({id: +e.dataset.id || e.dataset.id, uid: 0, under: []});
 }
@@ -903,7 +920,8 @@ async function boot(force){
   }
   render();
 }
-document.addEventListener('keydown', e => { if((e.key === ' ' || e.key === 'Enter' || e.key === 'ArrowRight') && spotNext){ e.preventDefault(); UI.paused = false; spotNext(); } });
+document.addEventListener('keydown', e => {
+  if((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z' && UI.screen === 'game'){ e.preventDefault(); undo(); return; } if((e.key === ' ' || e.key === 'Enter' || e.key === 'ArrowRight') && spotNext){ e.preventDefault(); UI.paused = false; spotNext(); } });
 window.addEventListener('load', () => boot(false));
 // Android-Zurück-Taste: erst Dialoge schließen, dann Bildschirm zurück
 window.onBack = function(){

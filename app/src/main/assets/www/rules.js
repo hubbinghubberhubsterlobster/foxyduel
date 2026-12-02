@@ -23,7 +23,9 @@ class Game {
     this.defs = opts.defs;
     this.ctrl = opts.ctrl;
     this.hooks = opts.hooks || {};
-    this.rand = rng(opts.seed || Date.now());
+    this.rngState = (opts.seed || Date.now()) >>> 0;
+    this.rand = () => { let a = this.rngState; a = a + 0x6D2B79F5 | 0; this.rngState = a >>> 0; let t = Math.imul(a ^ a >>> 15, 1 | a); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; };
+    this.noUndo = false;
     this.uidN = 1;
     this.turn = 0;
     this.active = 0;
@@ -60,6 +62,7 @@ class Game {
   isType(inst, t){ return this.def(inst).type.toLowerCase() === t; }
   async emit(ev){
     ev.turn = this.turn;
+    if(['draw', 'look', 'reveal', 'drawFail', 'turnStart', 'mulligan'].includes(ev.t) || (ev.t === 'discard' && ev.mill)) this.noUndo = true;
     this.log.push(ev);
     if(this.hooks.onEvent) await this.hooks.onEvent(ev, this);
   }
@@ -75,7 +78,23 @@ class Game {
     for(const {src, a} of this.auras()) if(a.aura && a.aura.grant && src.uid !== inst.uid && this.auraHits(src, a, inst)) extra.push(Object.assign({}, a.aura.grant, {name: a.name || this.def(src).name, from: src.uid}));
     return extra.length ? own.concat(extra) : own;
   }
-  ask(p, req){ req.p = p; return this.ctrl[p].choose(req, this); }
+  ask(p, req){
+    req.p = p;
+    // Entscheidung des Gegners während meines Zuges = neue Information → kein Rückgängig mehr
+    if(p !== this.active) this.noUndo = true;
+    return this.ctrl[p].choose(req, this);
+  }
+  // Zustand für Rückgängig sichern / wiederherstellen (nur an Entscheidungspunkten im eigenen Zug)
+  snapshot(){
+    return JSON.stringify({players: this.players, mods: this.mods, turn: this.turn, active: this.active, uidN: this.uidN, songsThisTurn: this.songsThisTurn, rngState: this.rngState, logLen: this.log.length, over: this.over, winner: this.winner});
+  }
+  restore(snap){
+    const s = JSON.parse(snap);
+    this.players = s.players; this.mods = s.mods; this.turn = s.turn; this.active = s.active; this.uidN = s.uidN;
+    this.songsThisTurn = s.songsThisTurn; this.rngState = s.rngState; this.over = s.over; this.winner = s.winner;
+    this.log.length = s.logLen;
+    this.noUndo = false;
+  }
   readyInk(p){ return this.players[p].inkwell.filter(c => !c.exerted).length; }
 
   /* ---------- Modifikatoren & Dauer ---------- */
