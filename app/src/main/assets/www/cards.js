@@ -25,7 +25,7 @@ function compact(c, d){
     ef: c.effects || null, kwa: c.keywordAbilities || [],
     txt: c.fullText || '', txtDe: (d && d.fullText) || '',
     img: im.full || '', th: im.thumbnail || im.full || '', imgDe: dim.full || '', thDe: dim.thumbnail || dim.full || '',
-    max: c.maxCopiesInDeck || null
+    max: c.maxCopiesInDeck || null, r: c.rarity || ''
   };
 }
 
@@ -69,6 +69,34 @@ function compile(k){
   });
 }
 
+/* ---------- Booster (Pack Rush) ---------- */
+// Ein Booster: 6 Common, 3 Uncommon, 2 Rare-Plätze (Rare/Super Rare/Legendary), 1 Foil-Platz (beliebige Seltenheit)
+const PACKS = {
+  sets(){
+    const by = {};
+    for(const d of CARDS.list) if(!d.quest && /^\d+$/.test(d.s)) by[d.s] = (by[d.s] || 0) + 1;
+    return Object.keys(by).filter(k => by[k] >= 100).sort((a, b) => a - b).map(k => ({code: k, name: (CARDS.sets[k] && (CARDS.sets[k].name || CARDS.sets[k].nameEn)) || 'Set ' + k}));
+  },
+  open(set, rnd = Math.random){
+    const seen = new Set();
+    const pool = CARDS.list.filter(d => String(d.s) === String(set) && !d.quest && !seen.has(d.full) && seen.add(d.full));
+    const R = d => (d.r || '').toLowerCase();
+    const hasR = pool.some(d => R(d));
+    const of = rs => { const l = pool.filter(d => rs.includes(R(d))); return l.length ? l : pool; };
+    const pick = l => l[Math.floor(rnd() * l.length)];
+    const weighted = ws => { let x = rnd() * ws.reduce((a, w) => a + w[1], 0); for(const [rs, w] of ws){ x -= w; if(x <= 0) return pick(of(rs)); } return pick(pool); };
+    if(!hasR){ // ältere Kartendaten ohne Seltenheit: grob nach Kosten mischen
+      return Array.from({length: 12}, () => pick(pool).id);
+    }
+    const out = [];
+    for(let i = 0; i < 6; i++) out.push(pick(of(['common'])));
+    for(let i = 0; i < 3; i++) out.push(pick(of(['uncommon'])));
+    for(let i = 0; i < 2; i++) out.push(weighted([[['rare'], 70], [['super rare', 'super_rare'], 22], [['legendary'], 8]]));
+    out.push(weighted([[['common'], 52], [['uncommon'], 26], [['rare'], 12], [['super rare', 'super_rare'], 6], [['legendary'], 3], [['enchanted', 'epic', 'iconic'], 1]]));
+    return out.map(d => d.id);
+  }
+};
+
 /* ---------- IndexedDB (große Kartendaten) ---------- */
 const DB = {
   open(){ return new Promise((res, rej) => { if(typeof indexedDB === 'undefined') return rej(new Error('kein IndexedDB')); const r = indexedDB.open('foxyduel', 1); r.onupgradeneeded = () => r.result.createObjectStore('kv'); r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); }); },
@@ -100,6 +128,7 @@ const CARDS = {
     this.list = data.cards.map(compile);
     sanityCheck(this.list);
     this.defs = new Map(this.list.map(d => [d.id, d]));
+    this.defs.set(-999, {id: -999, name: 'Marketing-Karte', ver: '', full: 'Marketing-Karte', fullDe: 'Marketing-Karte', nameDe: 'Marketing-Karte', type: 'Item', cost: 0, ink: true, color: '', sub: [], abil: [], kw: {}, manual: [], auto: true, txt: '', txtDe: '', marketing: true});
     this.byName = new Map();
     for(const d of this.list){
       for(const key of [norm(d.name + ' ' + d.ver), norm((d.nameDe || d.name) + ' ' + (d.verDe || d.ver))]){
@@ -112,7 +141,7 @@ const CARDS = {
   async load(progress = () => {}, force = false){
     if(!force){
       const cached = await DB.get('cards');
-      if(cached && cached.cards && cached.cards.length && Date.now() - (cached.fetched || 0) < 7 * 864e5){ this.apply(cached); progress(''); return 'cache'; }
+      if(cached && cached.cards && cached.cards.length && cached.cards[0].r !== undefined && Date.now() - (cached.fetched || 0) < 7 * 864e5){ this.apply(cached); progress(''); return 'cache'; }
     }
     const tries = [
       async () => { progress('Lade Kartendaten …'); return getJSON('data/cards.json'); },
@@ -219,5 +248,5 @@ const TOPDECKS = {
   deck(i){ const t = this.decks[i]; if(!t) return null; const r = DECKS.parse(t.list); return {name: t.name, cards: r.cards, unknown: r.unknown, top: true}; }
 };
 G.TOPDECKS = TOPDECKS;
-G.CARDS = CARDS; G.DECKS = DECKS; G.DB = DB; G.INKS = INKS; G.compactCard = compact; G.normName = norm;
+G.PACKS = PACKS; G.CARDS = CARDS; G.DECKS = DECKS; G.DB = DB; G.INKS = INKS; G.compactCard = compact; G.normName = norm;
 })(typeof window !== 'undefined' ? window : globalThis);

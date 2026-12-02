@@ -10,6 +10,7 @@
 
 const WIN_LORE = 20;
 const HAND_START = 7;
+const MKT_ID = -999;
 
 function rng(seed){
   let a = seed >>> 0;
@@ -21,6 +22,13 @@ class Game {
   /* opts: {defs: Map<id,def>, decks: [[id…],[id…]], names: [..], seed, ctrl: [c0,c1], hooks: {onEvent}} */
   constructor(opts){
     this.defs = opts.defs;
+    // Formatoptionen (Pack Rush: 15 Legende, 5 Handkarten, 2 Start-Tinte, Ablage wird neues Deck)
+    this.winLore = opts.winLore || WIN_LORE;
+    this.handStart = opts.handStart || HAND_START;
+    this.reshuffle = !!opts.reshuffle;
+    this.startInk = opts.startInk || 0;
+    this.format = opts.format || 'core';
+    if(this.startInk){ this.defs = new Map(opts.defs); this.defs.set(MKT_ID, {id: MKT_ID, name: 'Marketing-Karte', ver: '', full: 'Marketing-Karte', fullDe: 'Marketing-Karte', type: 'Item', cost: 0, ink: true, color: '', sub: [], abil: [], kw: {}, manual: [], auto: true, txt: '', marketing: true}); }
     this.ctrl = opts.ctrl;
     this.hooks = opts.hooks || {};
     this.rngState = (opts.seed || Date.now()) >>> 0;
@@ -311,7 +319,7 @@ class Game {
   async start(){
     this.first = Math.floor(this.rand() * 2);
     await this.emit({t: 'start', first: this.first});
-    for(const P of this.players) for(let i = 0; i < HAND_START; i++) this.drawRaw(P.id);
+    for(const P of this.players) for(let i = 0; i < this.handStart; i++) this.drawRaw(P.id);
     // Mulligan
     for(const p of [this.first, this.opp(this.first)]){
       const P = this.players[p];
@@ -323,6 +331,7 @@ class Game {
       }
       await this.emit({t: 'mulligan', p, n: back ? back.length : 0});
     }
+    for(const P of this.players) for(let i = 0; i < this.startInk; i++){ const c = this.mk(MKT_ID, P.id); c.marketing = true; P.inkwell.push(c); }
     this.active = this.opp(this.first);
     while(!this.over){
       await this.startTurn();
@@ -334,10 +343,11 @@ class Game {
     await this.emit({t: 'over', winner: this.winner, reason: this.overReason});
     return this.winner;
   }
-  drawRaw(p){ const P = this.players[p]; const c = P.deck.shift(); if(c) P.hand.push(c); return c; }
+  drawRaw(p){ const P = this.players[p]; if(!P.deck.length && this.reshuffle && P.discard.length){ P.deck = P.discard.splice(0); this.shuffle(P.deck); this._reshuffled = p; } const c = P.deck.shift(); if(c) P.hand.push(c); return c; }
   async draw(p, n = 1){
     for(let i = 0; i < n; i++){
       const c = this.drawRaw(p);
+      if(this._reshuffled === p){ this._reshuffled = null; await this.emit({t: 'note', p, text: 'Deck leer – Ablage wird gemischt und zum neuen Deck.'}); }
       if(!c){ await this.emit({t: 'drawFail', p}); break; }
       await this.emit({t: 'draw', p, uid: c.uid, id: c.id});
       await this.trig('draw', {p});
@@ -378,7 +388,7 @@ class Game {
     const due = this.delayed.filter(d => d.turn === this.turn); this.delayed = this.delayed.filter(d => d.turn !== this.turn);
     for(const d of due){ await this.resolve(d.steps, Object.assign({}, d.ctx, {last: (d.ctx.last || []).filter(c => this.zoneOf(c) === 'play')})); if(this.over) return; }
     this.tempTrigs = this.tempTrigs.filter(t => t.turn > this.turn);
-    if(this.players[p].deck.length === 0 && !this.over) return this.lose(p, 'Deck leer');
+    if(this.players[p].deck.length === 0 && !this.over && !(this.reshuffle && this.players[p].discard.length)) return this.lose(p, 'Deck leer');
     await this.emit({t: 'turnEnd', p});
   }
   async mainPhase(){
@@ -696,7 +706,7 @@ class Game {
     if(n <= 0) return;
     this.players[p].lore += n;
     await this.emit({t: 'lore', p, n, total: this.players[p].lore, uid: src && src.uid, id: src && src.id});
-    if(this.players[p].lore >= WIN_LORE) await this.win(p, WIN_LORE + ' Legende erreicht');
+    if(this.players[p].lore >= this.winLore) await this.win(p, this.winLore + ' Legende erreicht');
   }
   async loseLore(p, n, src){
     const P = this.players[p];
@@ -819,7 +829,7 @@ class Game {
       if(/ here$/.test(a)){ if(!src || c.loc !== src.uid) return false; a = a.slice(0, -5); }
       let m;
       if((m = a.match(/^(?:(.*?) )?(?:character|item|location|card) named (.+)$/))){ const n = m[2]; if(!(d.name.toLowerCase() === n || d.full.toLowerCase() === n || d.name.toLowerCase().startsWith(n))) return false; a = (m[1] || '').trim(); if(!a) return true; }
-      if((m = a.match(/^(?:(.*?) )?character with (\w+)$/))) return this.isType(c, 'character') && !!this.has(c, m[2]) && (!m[1] || this.hasSub(d, m[1]));
+      if((m = a.match(/^(?:(.*?) )?character with (\w+)$/))) return this.isType(c, 'character') && !!((this._auraDepth > 0 || this._descDepth) ? (d.kw || {})[m[2]] : (this._descDepth = 1, (() => { try { return this.has(c, m[2]); } finally { this._descDepth = 0; } })())) && (!m[1] || this.hasSub(d, m[1]));
       if(['character', 'item', 'location', 'action'].includes(a)) return this.isType(c, a);
       a = a.replace(/ (?:character|item|location)$/, '');
       if(this.hasSub(d, a) || (d.color || '').toLowerCase().includes(a)) return true;
@@ -1011,7 +1021,7 @@ class Game {
       case 'inkToHand': {
         if(!P.inkwell.length) return false;
         this.noUndo = true;
-        const pick = await this.ask(p, {kind: 'cards', prompt: 'Karte aus dem Tintenvorrat auf die Hand nehmen (optional)', cards: P.inkwell.map(c => c.uid), ids: P.inkwell.map(c => c.id), min: 0, max: 1});
+        const pick = await this.ask(p, {kind: 'cards', prompt: 'Karte aus dem Tintenvorrat auf die Hand nehmen (optional)', cards: P.inkwell.filter(c => !c.marketing).map(c => c.uid), ids: P.inkwell.filter(c => !c.marketing).map(c => c.id), min: 0, max: 1});
         const c = P.inkwell.find(x => x.uid === (pick || [])[0]);
         if(c){ P.inkwell.splice(P.inkwell.indexOf(c), 1); c.exerted = false; P.hand.push(c); await this.emit({t: 'reveal', p, uid: c.uid, id: c.id, to: 'Hand', from: 'Tintenvorrat'}); }
         if(st.exertAll) for(const x of P.inkwell) x.exerted = true;
@@ -1376,5 +1386,5 @@ function describeStep(st, g){
   }
 }
 
-G.RULES = {Game, describeStep, kwDe, WIN_LORE};
+G.RULES = {Game, describeStep, kwDe, WIN_LORE, MKT_ID};
 })(typeof window !== 'undefined' ? window : globalThis);

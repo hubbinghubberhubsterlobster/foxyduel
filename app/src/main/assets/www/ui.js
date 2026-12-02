@@ -80,7 +80,7 @@ async function banner(t, ms = 900){
 function render(){
   const app = $('#app');
   if(UI.screen === 'game' && UI.game) return renderGame();
-  const s = {home: homeHTML, decks: decksHTML, deck: deckEditHTML, coverage: coverageHTML, settings: settingsHTML}[UI.screen] || homeHTML;
+  const s = {home: homeHTML, packrush: packRushHTML, decks: decksHTML, deck: deckEditHTML, coverage: coverageHTML, settings: settingsHTML}[UI.screen] || homeHTML;
   app.innerHTML = s();
 }
 function go(screen, extra){ UI.screen = screen; Object.assign(UI, extra || {}); render(); }
@@ -105,6 +105,9 @@ function homeHTML(){
       <label class="f">Deck des Bots</label><select onchange="SET.deckBot=this.value;saveSet()">${deckOptions(SET.deckBot)}</select>
       <button class="btn pri" style="margin-top:8px;padding:14px" onclick="startGame()">▶ Spiel gegen den Bot</button>
       ${TOPDECKS.decks.length ? `<button class="btn ghost sm" onclick="go('decks')">🏆 ${TOPDECKS.decks.length} Top-Decks von Dreamborn ansehen</button>` : ''}
+    </div>
+    <div class="panel" style="margin-top:12px;cursor:pointer" onclick="go('packrush')">
+      <div class="row"><div class="grow"><b>📦 Pack Rush</b><div class="sub">2 Booster öffnen, ungesehen mischen, bis 15 Legende spielen</div></div><b>›</b></div>
     </div>
     <div class="row" style="margin-top:12px">
       <button class="btn grow" onclick="go('decks')">🃏 Decks</button>
@@ -237,10 +240,49 @@ const Human = {
     });
   }
 };
-async function startGame(){
+/* ---------- Pack Rush ---------- */
+function packSetOptions(sel){ return `<option value="mix" ${sel === 'mix' ? 'selected' : ''}>🎲 Gemischt (zufällige Sets)</option>` + PACKS.sets().map(x => `<option value="${x.code}" ${String(sel) === x.code ? 'selected' : ''}>Set ${x.code} – ${esc(x.name)}</option>`).join(''); }
+function packRushHTML(){
+  SET.prMe = SET.prMe || 'mix'; SET.prBot = SET.prBot || 'mix';
+  return `<div class="screen">
+    <div class="row"><button class="btn sm ghost" onclick="go('home')">‹ Zurück</button><h2 class="grow" style="margin:0 0 0 8px">📦 Pack Rush</h2></div>
+    <div class="panel col" style="margin-top:12px">
+      <div class="sub">Jeder öffnet <b>2 Booster</b> (je 12 Karten) und mischt sie <b>ungesehen</b> zum Deck. Es gelten die normalen Regeln mit diesen Ausnahmen:</div>
+      <ul class="sub" style="margin:6px 0 0 18px;padding:0">
+        <li>Gewonnen hat, wer zuerst <b>15 Legende</b> hat.</li>
+        <li>Starthand <b>5 Karten</b>, einmal austauschen erlaubt.</li>
+        <li>Du startest mit <b>2 bereiten Tinten</b> (die Marketing-Karten der Booster).</li>
+        <li>Beliebig viele Tintenfarben im Deck.</li>
+        <li>Ist dein Deck leer, wird deine <b>Ablage gemischt</b> und zum neuen Deck.</li>
+      </ul>
+      <label class="f" style="margin-top:10px">Deine Booster</label><select onchange="SET.prMe=this.value;saveSet()">${packSetOptions(SET.prMe)}</select>
+      <label class="f">Booster des Bots</label><select onchange="SET.prBot=this.value;saveSet()">${packSetOptions(SET.prBot)}</select>
+      <button class="btn pri" style="margin-top:10px;padding:14px" onclick="startPackRush()">📦 Booster öffnen &amp; spielen</button>
+    </div>
+  </div>`;
+}
+function openPacks(sel){
+  sel = sel || 'mix';
+  const sets = PACKS.sets().map(x => x.code);
+  const one = () => PACKS.open(sel === 'mix' ? sets[Math.floor(Math.random() * sets.length)] : sel);
+  return one().concat(one());
+}
+function startPackRush(){
+  const me = openPacks(SET.prMe), bot = openPacks(SET.prBot);
+  UI.packs = {me, bot};
+  startGame({decks: [me, bot], winLore: 15, handStart: 5, startInk: 2, reshuffle: true, format: 'packrush'});
+}
+function showPacks(){
+  const P = UI.packs; if(!P) return;
+  const grid = ids => `<div class="cardgrid">${ids.map((id, i) => `<div class="slot">${cardHTML({uid: 900000 + i, id, under: []})}</div>`).join('')}</div>`;
+  openOverlay(`<div class="sheet wide"><h3>📦 Deine Booster</h3>${grid(P.me)}<h3 style="margin-top:14px">🤖 Booster des Bots</h3>${grid(P.bot)}
+    <div class="acts"><button class="btn" onclick="closeOverlay()">Schließen</button></div></div>`);
+}
+
+async function startGame(fmt){
   const bot = new BOT.Bot();
   UI.undo = []; UI.lastOpp = []; UI.curOpp = []; UI.tool = false; UI.mode = null; UI.decide = null; UI.choice = null; UI.skipTurn = false;
-  const g = new RULES.Game({defs: CARDS.defs, decks: [buildDeck(SET.deckMe), buildDeck(SET.deckBot)], names: ['Du', 'Bot'], seed: Date.now() & 0xffffffff, ctrl: [Human, bot], hooks: {onEvent}});
+  const g = new RULES.Game(Object.assign({defs: CARDS.defs, decks: fmt ? fmt.decks : [buildDeck(SET.deckMe), buildDeck(SET.deckBot)], names: ['Du', 'Bot'], seed: Date.now() & 0xffffffff, ctrl: [Human, bot], hooks: {onEvent}}, fmt || {}));
   UI.game = g; UI.screen = 'game';
   renderGame();
   try { await g.start(); }
@@ -400,7 +442,7 @@ async function loreFx(uid, p, n, total){
   const fast = !SPEEDS[SET.speed] || UI.skipTurn;
   const dur = fast ? 450 : Math.min(1100, 500 + SPEEDS[SET.speed] * 0.25);
   if(card) card.animate([{filter: 'brightness(1)'}, {filter: 'brightness(1.8) drop-shadow(0 0 14px #f2c94c)'}, {filter: 'brightness(1)'}], {duration: dur});
-  if(bar){ const from = Math.max(0, total - n) / RULES.WIN_LORE * 100; bar.animate([{width: from + '%'}, {width: bar.style.width}], {duration: dur, easing: 'ease-out'}); }
+  if(bar){ const from = Math.max(0, total - n) / ((UI.game && UI.game.winLore) || RULES.WIN_LORE) * 100; bar.animate([{width: from + '%'}, {width: bar.style.width}], {duration: dur, easing: 'ease-out'}); }
   if(card && target){
     const a = card.getBoundingClientRect(), b = target.getBoundingClientRect();
     const f = document.createElement('div'); f.className = 'lorefly'; f.textContent = '+' + n + ' ◊';
@@ -609,7 +651,7 @@ function renderGame(){
   // Gegenstände und Orte seitlich neben den Figuren (wie am Tisch)
   const sideZone = P => { const list = P.play.filter(c => !g.isType(c, 'character')); return list.length ? `<div class="side"><span class="sidelbl">Gegenstände &amp; Orte</span><div class="sidecards">${list.map(c => slotHTML(c, {play: true, cls: deco(c, 'play')})).join('')}</div></div>` : ''; };
   const notChar = c => !g.isType(c, 'character');
-  const loreBar = P => `<div class="lorebar" data-z="${P.id === OP ? 'op' : 'me'}-lorebar"><div class="bar"><i style="width:${Math.min(100, P.lore / RULES.WIN_LORE * 100)}%;background:var(--lore)"></i></div></div>`;
+  const loreBar = P => `<div class="lorebar" data-z="${P.id === OP ? 'op' : 'me'}-lorebar"><div class="bar"><i style="width:${Math.min(100, P.lore / ((UI.game && UI.game.winLore) || RULES.WIN_LORE) * 100)}%;background:var(--lore)"></i></div></div>`;
   const inkTxt = P => `💧${P.inkwell.filter(c => !c.exerted).length}/${P.inkwell.length}${P.drops ? ' 🔹' + P.drops : ''}`;
   let prompt = '';
   if(ch && ch.kind === 'target') prompt = `<div class="prompt"><span class="grow">🎯 ${esc(ch.prompt)} ${ch.max > 1 ? `(${UI.sel.length}/${ch.max})` : ''}</span>
@@ -800,14 +842,14 @@ function gameMenu(){
     <div class="sub">Tempo der Gegnerzüge</div>
     <div class="seg">${Object.keys(SPEEDS).map(s => `<button class="${SET.speed === s ? 'on' : ''}" onclick="SET.speed='${s}';saveSet();gameMenu()">${s[0].toUpperCase() + s.slice(1)}</button>`).join('')}</div>
     <div class="toggle"><b>Schritt-für-Schritt</b><button class="sw ${SET.step ? 'on' : ''}" onclick="SET.step=!SET.step;saveSet();gameMenu()"></button></div>
-    <button class="btn" onclick="closeOverlay();startGame()">🔄 Neues Spiel</button>
+    <button class="btn" onclick="closeOverlay();UI.game && UI.game.format === 'packrush' ? startPackRush() : startGame()">🔄 Neues Spiel</button>
     <button class="btn danger" onclick="closeOverlay();quitGame()">Aufgeben &amp; zum Menü</button>
     <button class="btn ghost" onclick="closeOverlay()">Weiter spielen</button></div></div>`);
 }
 function quitGame(){ const g = UI.game; if(g){ g.over = true; g.winner = OP; g.overReason = 'Aufgegeben'; } UI.game = null; if(UI.decide){ const r = UI.decide; UI.decide = null; r({type: 'end', force: true}); } if(UI.choice){ const c = UI.choice; UI.choice = null; c.res([]); } go('home'); }
 function showGameOver(ev){
   openOverlay(`<div class="sheet center"><h3 style="font-size:24px">${ev.winner === ME ? '🏆 Gewonnen!' : '🦊 Der Bot gewinnt'}</h3><p class="sub">${esc(ev.reason || '')}</p>
-    <div class="acts"><button class="btn pri" onclick="closeOverlay();startGame()">Nochmal</button><button class="btn" onclick="closeOverlay();showLog()">📜 Protokoll ansehen</button><button class="btn ghost" onclick="closeOverlay();UI.game=null;go('home')">Menü</button></div></div>`, true);
+    <div class="acts">${UI.game && UI.game.format === 'packrush' ? `<button class="btn pri" onclick="closeOverlay();startPackRush()">📦 Neue Booster öffnen</button><button class="btn" onclick="showPacks()">🔍 Geöffnete Booster ansehen</button>` : `<button class="btn pri" onclick="closeOverlay();startGame()">Nochmal</button>`}<button class="btn" onclick="closeOverlay();showLog()">📜 Protokoll ansehen</button><button class="btn ghost" onclick="closeOverlay();UI.game=null;go('home')">Menü</button></div></div>`, true);
 }
 
 /* ---------- Auswahl-Dialoge (Mulligan, Karten, Ja/Nein) ---------- */
