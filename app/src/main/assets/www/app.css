@@ -183,3 +183,6 @@ label.f{display:block;font-size:12px;color:var(--tx2);margin:10px 0 4px}
 #spot .gchips span{background:#0b0e1d;border:1px solid var(--line);border-radius:999px;padding:4px 10px;font-size:13px}
 #spot .cards.small .big{--cw:min(30vw,22vh,220px)}
 #spot .spotin{scrollbar-width:thin;scrollbar-color:#ffffff33 transparent}
+
+/* Legende-Animation */
+.lorefly{position:fixed;z-index:80;pointer-events:none;font-weight:900;font-size:26px;color:var(--lore);text-shadow:0 0 12px #f2c94caa,0 2px 6px #000;white-space:nowrap}

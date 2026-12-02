@@ -310,10 +310,12 @@ async function onEvent(ev, g){
   renderGame();
   if(UI.grp){
     UI.grp.items.push(ev);
+    if(ev.t === 'lore' && ev.uid){ await loreFx(ev.uid, ev.p, ev.n, ev.total); return; }
     // Karten fliegen sichtbar an ihren Platz, bevor die Übersicht kommt
     if(['play', 'shift', 'banish', 'toHand', 'discard', 'inkEffect'].includes(ev.t)) await sleep(SPEEDS[SET.speed] ? ANIM_MS : 120);
     return;
   }
+  if(ev.t === 'lore' && ev.uid){ await loreFx(ev.uid, ev.p, ev.n, ev.total); return; }
   if(ev.t === 'turnStart'){ await banner(ev.p === ME ? 'Dein Zug' : 'Zug des Gegners', SPEEDS[SET.speed] ? 1000 : 500); return; }
   if(ev.t === 'over'){ showGameOver(ev); return; }
   const oppAction = g.active === OP || (ev.p === OP && ['trigger', 'activate', 'manual'].includes(ev.t));
@@ -382,8 +384,36 @@ function groupEffects(gr){
 function groupInteresting(gr){
   return gr.items.some(e => !['play', 'quest', 'lore', 'ink', 'shift', 'note'].includes(e.t) || (e.t === 'play' && e.uid !== gr.start.uid));
 }
+// Legende fliegt von der Karte zum Zähler, Zähler und Balken füllen sich
+async function loreFx(uid, p, n, total){
+  const card = uid ? document.querySelector(`#app .slot[data-t="${uid}"]`) : null;
+  const target = document.querySelector(`[data-z=${p === OP ? 'op' : 'me'}-lore]`);
+  const bar = document.querySelector(`[data-z=${p === OP ? 'op' : 'me'}-lorebar] .bar i`);
+  const fast = !SPEEDS[SET.speed] || UI.skipTurn;
+  const dur = fast ? 450 : Math.min(1100, 500 + SPEEDS[SET.speed] * 0.25);
+  if(card) card.animate([{filter: 'brightness(1)'}, {filter: 'brightness(1.8) drop-shadow(0 0 14px #f2c94c)'}, {filter: 'brightness(1)'}], {duration: dur});
+  if(bar){ const from = Math.max(0, total - n) / RULES.WIN_LORE * 100; bar.animate([{width: from + '%'}, {width: bar.style.width}], {duration: dur, easing: 'ease-out'}); }
+  if(card && target){
+    const a = card.getBoundingClientRect(), b = target.getBoundingClientRect();
+    const f = document.createElement('div'); f.className = 'lorefly'; f.textContent = '+' + n + ' ◊';
+    Object.assign(f.style, {left: (a.left + a.width / 2) + 'px', top: (a.top + a.height / 2) + 'px'});
+    document.body.appendChild(f);
+    const an = f.animate([{transform: 'translate(-50%,-50%) scale(.6)', opacity: 0}, {transform: 'translate(-50%,-90%) scale(1.25)', opacity: 1, offset: .3},
+      {transform: `translate(calc(-50% + ${(b.left + b.width / 2) - (a.left + a.width / 2)}px), calc(-50% + ${(b.top + b.height / 2) - (a.top + a.height / 2)}px)) scale(.7)`, opacity: .9}], {duration: dur, easing: 'cubic-bezier(.4,0,.2,1)'});
+    an.onfinish = () => f.remove();
+  }
+  if(target) setTimeout(() => target.animate([{transform: 'scale(1)'}, {transform: 'scale(1.5)', color: '#fff3b0'}, {transform: 'scale(1)'}], {duration: 380}), dur * 0.85);
+  await sleep(dur + 150);
+}
 async function showGroup(gr, g){
   const st = gr.start;
+  // Erkunden ohne eigenen Effekt: nur die Legenden-Animation (lief schon), Unterstützen als kurzer Hinweis
+  if(st.kind === 'quest' && gr.items.every(e => ['quest', 'lore'].includes(e.t) || (e.t === 'buff' && /Unterstützen/.test(e.text || '')))){
+    const q = gr.items.find(e => e.t === 'quest'), sup = gr.items.find(e => e.t === 'buff');
+    if(q && !q.lore) toast('◊ „' + nm(q.id) + '“ erkundet (+0 Legende)', 1400);
+    if(sup) toast('✨ Unterstützen: „' + nm(sup.id) + '“ ' + sup.text.replace(/ \(Unterstützen\)/, ''), 1800);
+    return;
+  }
   const fx = groupEffects(gr);
   const title = groupTitle(st, gr.items);
   const opp = st.p === OP || g.active === OP;
@@ -569,7 +599,7 @@ function renderGame(){
   const zone = (P, filter) => { const list = P.play.filter(filter); return list.length ? list.map(c => slotHTML(c, {play: true, cls: deco(c, 'play')})).join('') : '<span class="empty">—</span>'; };
   const isChar = c => g.isType(c, 'character');
   const notChar = c => !g.isType(c, 'character');
-  const loreBar = P => `<div class="lorebar"><div class="bar"><i style="width:${Math.min(100, P.lore / RULES.WIN_LORE * 100)}%;background:var(--lore)"></i></div></div>`;
+  const loreBar = P => `<div class="lorebar" data-z="${P.id === OP ? 'op' : 'me'}-lorebar"><div class="bar"><i style="width:${Math.min(100, P.lore / RULES.WIN_LORE * 100)}%;background:var(--lore)"></i></div></div>`;
   const inkTxt = P => `💧${P.inkwell.filter(c => !c.exerted).length}/${P.inkwell.length}`;
   let prompt = '';
   if(ch && ch.kind === 'target') prompt = `<div class="prompt"><span class="grow">🎯 ${esc(ch.prompt)} ${ch.max > 1 ? `(${UI.sel.length}/${ch.max})` : ''}</span>
@@ -578,7 +608,7 @@ function renderGame(){
   else if(UI.mode) prompt = `<div class="prompt"><span class="grow">🎯 ${esc(UI.mode.prompt)}</span><button class="btn sm" onclick="UI.mode=null;renderGame()">Abbrechen</button></div>`;
   const last = [...g.log].reverse().find(e => !['groupStart', 'groupEnd'].includes(e.t)) || null;
   $('#app').innerHTML = `<div class="game">
-    <div class="ptop"><span class="who">🤖 Bot</span><span class="lore">${op.lore}◊</span>${loreBar(op)}<span class="pill" data-z="op-hand">✋${op.hand.length}</span><span class="pill">${inkTxt(op)}</span><span class="pill" data-z="op-deck">🂠${op.deck.length}</span><span class="pill" data-z="op-discard" onclick="showPile(${OP})">🗑${op.discard.length}</span></div>
+    <div class="ptop"><span class="who">🤖 Bot</span><span class="lore" data-z="op-lore">${op.lore}◊</span>${loreBar(op)}<span class="pill" data-z="op-hand">✋${op.hand.length}</span><span class="pill">${inkTxt(op)}</span><span class="pill" data-z="op-deck">🂠${op.deck.length}</span><span class="pill" data-z="op-discard" onclick="showPile(${OP})">🗑${op.discard.length}</span></div>
     <div class="field">
       ${inkRow(op, true)}
       <div class="zone small">${zone(op, notChar)}</div>
@@ -596,7 +626,7 @@ function renderGame(){
       ${inkRow(me, false)}
     </div>
     ${prompt}
-    <div class="pbot"><span class="who">🦊 Du</span><span class="lore">${me.lore}◊</span>${loreBar(me)}<span class="pill">${inkTxt(me)}</span><span class="pill" data-z="me-deck">🂠${me.deck.length}</span><span class="pill" data-z="me-discard" onclick="showPile(${ME})">🗑${me.discard.length}</span></div>
+    <div class="pbot"><span class="who">🦊 Du</span><span class="lore" data-z="me-lore">${me.lore}◊</span>${loreBar(me)}<span class="pill">${inkTxt(me)}</span><span class="pill" data-z="me-deck">🂠${me.deck.length}</span><span class="pill" data-z="me-discard" onclick="showPile(${ME})">🗑${me.discard.length}</span></div>
     <div class="hand">${me.hand.map(c => slotHTML(c, {cls: deco(c, 'hand')})).join('') || '<span class="empty sub">Keine Handkarten</span>'}</div>
     <div class="actions">
       <button class="btn pri" ${myTurn && !UI.mode ? '' : 'disabled'} onclick="endTurn()">Zug beenden</button>
